@@ -168,10 +168,10 @@ export function useAuth({ API_BASE, _t, setIsRelayMode, _setSelectedChatId, _set
           handleLogoutInternal();
           return null;
         }
-      } catch (_err) {
+      } catch (err) {
         // Síťová chyba NENÍ odmítnutí: refresh token může být pořád platný,
         // takže se neodhlašujeme, ale zkusíme to znovu.
-        console.error('[Auth] Refresh _err:', _err);
+        console.error('[Auth] Refresh error:', err);
         naplanujOpakovaniObnovy();
         return null;
       } finally {
@@ -381,13 +381,13 @@ export function useAuth({ API_BASE, _t, setIsRelayMode, _setSelectedChatId, _set
       } else {
         const errorData = await res.json().catch(() => ({}));
         if (res.status >= 500) {
-          return { success: false, _err: 'serverError' };
+          return { success: false, error: 'serverError' };
         }
-        return { success: false, _err: errorData.message || 'loginError' };
+        return { success: false, error: errorData.message || 'loginError' };
       }
-    } catch (_err) {
-      console.error('[Auth] Login failed:', _err);
-      return { success: false, _err: 'connectionError', detail: _err.message || String(_err) };
+    } catch (err) {
+      console.error('[Auth] Login failed:', err);
+      return { success: false, error: 'connectionError', detail: err.message || String(err) };
     } finally {
       setIsLoginLoading(false);
     }
@@ -403,10 +403,10 @@ export function useAuth({ API_BASE, _t, setIsRelayMode, _setSelectedChatId, _set
       });
       const body = await res.json().catch(() => ({}));
       if (res.ok) return { success: true, inviteCode: body.inviteCode };
-      return { success: false, _err: body.message || 'Registration failed' };
-    } catch (_err) {
-      console.error('[Auth] Agency registration failed:', _err);
-      return { success: false, _err: 'Connection _err' };
+      return { success: false, error: body.message || 'Registration failed' };
+    } catch (err) {
+      console.error('[Auth] Agency registration failed:', err);
+      return { success: false, error: 'Connection error' };
     }
   }, [API_BASE]);
 
@@ -419,10 +419,10 @@ export function useAuth({ API_BASE, _t, setIsRelayMode, _setSelectedChatId, _set
       });
       const body = await res.json().catch(() => ({}));
       if (res.ok) return { success: true };
-      return { success: false, _err: body.message || 'Registration failed' };
-    } catch (_err) {
-      console.error('[Auth] User registration failed:', _err);
-      return { success: false, _err: 'Connection _err' };
+      return { success: false, error: body.message || 'Registration failed' };
+    } catch (err) {
+      console.error('[Auth] User registration failed:', err);
+      return { success: false, error: 'Connection error' };
     }
   }, [API_BASE]);
 

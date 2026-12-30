@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
-  Package, MapPin, AlertCircle, Plus, Search, 
-  Trash2, Edit3, ChevronRight, LayoutGrid, List,
-  BarChart3, RefreshCw, Layers
+  Package, MapPin, Plus, Search, 
+  Trash2, Edit3, ChevronRight, RefreshCw
 } from 'lucide-react';
 import { useNexus } from '../../context/ContextHook';
 import axios from 'axios';
