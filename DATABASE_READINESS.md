@@ -245,7 +245,7 @@ Backend ❌ (musíte implementovat):
 - [ ] Validate permissions
 - [ ] Log all operations
 - [ ] Rate limiting
-- [ ] CORS configuration
+- [x] CORS configuration *(implementováno v `server/src/utils/corsOrigins.js`, `server/src/app.js`, `server/src/services/socket.js` a `BACKEND_EXAMPLE.js`)*
 - [ ] HTTPS enforcement
 
 ---

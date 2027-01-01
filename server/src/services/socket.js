@@ -6,7 +6,11 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const prisma = require('./db');
 const logger = require('./logger');
-const { originPovolen } = require('../utils/corsOrigins');
+const {
+  CORS_ALLOWED_HEADERS,
+  originPovolen,
+  sanitizeOriginForLog
+} = require('../utils/corsOrigins');
 
 // Ověří socket handshake auth a vrátí socket.user context (nebo hodí chybu).
 // Dvě cesty:
@@ -49,11 +53,12 @@ const init = (server) => {
         } else {
           // Driv se blokovany origin nikam nezapsal, takze se o tom nikdo
           // nedozvedel. Express ho loguje odjakziva.
-          logger.warn(`Socket.io CORS Blocked for origin: ${origin}`);
-          callback(new Error(`Socket.io CORS: Origin ${origin} not allowed`));
+          logger.warn(`Socket.io CORS Blocked for origin: ${sanitizeOriginForLog(origin)}`);
+          callback(new Error('Socket.io CORS: Origin not allowed'));
         }
       },
       methods: ['GET', 'POST'],
+      allowedHeaders: CORS_ALLOWED_HEADERS,
       credentials: true
     },
     pingTimeout: 300000,

@@ -237,6 +237,18 @@ function validateRuntimeSecrets() {
     addIssue(issues, 'warning', 'SENTRY_DSN', 'Sentry error tracking is not configured.');
   }
 
+  // CORS allowlist validation
+  const rawAllowedOrigins = value('ALLOWED_ORIGINS')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (rawAllowedOrigins.some((o) => o === '*' || o.toLowerCase() === 'null')) {
+    addIssue(issues, 'error', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS must not contain wildcard (*) or null origins when credentials are enabled.');
+  }
+  if (productionLike && !rawAllowedOrigins.some((o) => o.startsWith('https://'))) {
+    addIssue(issues, 'warning', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS does not include any https:// origin — custom web domain requests will be blocked by CORS.');
+  }
+
   const summary = {
     strict,
     loadedFiles,

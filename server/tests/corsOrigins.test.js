@@ -43,10 +43,31 @@ describe('obsah seznamu', () => {
   });
 
   it('bere originy z ALLOWED_ORIGINS', () => {
-    process.env.ALLOWED_ORIGINS = 'https://hub.example.eu, https://druhy.example.eu';
+    process.env.ALLOWED_ORIGINS = 'https://hub.example.eu, https://druhy.example.eu/';
     const { originPovolen } = nacti();
     expect(originPovolen('https://hub.example.eu')).toBe(true);
     expect(originPovolen('https://druhy.example.eu')).toBe(true);
+  });
+
+  it('odmítne wildcard (*) a null origin i když jsou v ALLOWED_ORIGINS', () => {
+    process.env.ALLOWED_ORIGINS = '*, null, https://hub.example.eu';
+    const { originPovolen, povoleneOriginy } = nacti();
+    expect(povoleneOriginy()).not.toContain('*');
+    expect(povoleneOriginy()).not.toContain('null');
+    expect(originPovolen('*')).toBe(false);
+    expect(originPovolen('null')).toBe(false);
+    expect(originPovolen('NULL')).toBe(false);
+    expect(originPovolen('https://hub.example.eu')).toBe(true);
+  });
+
+  it('v produkci ignoruje nezabezpečené http originy a neplatné URL v ALLOWED_ORIGINS', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.ALLOWED_ORIGINS = 'http://insecure.example.eu, not-a-url, ftp://files.example.eu, https://hub.example.eu';
+    const { originPovolen } = nacti();
+    expect(originPovolen('http://insecure.example.eu')).toBe(false);
+    expect(originPovolen('not-a-url')).toBe(false);
+    expect(originPovolen('ftp://files.example.eu')).toBe(false);
+    expect(originPovolen('https://hub.example.eu')).toBe(true);
   });
 
   it('cizí doménu nepustí', () => {
@@ -140,5 +161,55 @@ describe('HTTP CORS proti běžící aplikaci', () => {
       .set('Origin', 'https://cizi.example.com');
     expect(res.status).toBe(403);
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('vrátí korektní preflight OPTIONS hlavičky pro povolený origin', async () => {
+    const app = require('../src/app');
+    const res = await request(app)
+      .options('/api/auth/me')
+      .set('Origin', 'https://nexus-sync-8d50b.web.app')
+      .set('Access-Control-Request-Method', 'PATCH')
+      .set('Access-Control-Request-Headers', 'Authorization, Content-Type, X-API-KEY, X-Device-Secret');
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe('https://nexus-sync-8d50b.web.app');
+    expect(res.headers['access-control-allow-credentials']).toBe('true');
+    expect(res.headers['access-control-allow-methods']).toContain('PATCH');
+    expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+    expect(res.headers['access-control-allow-headers']).toContain('X-API-KEY');
+    expect(res.headers['access-control-max-age']).toBe('600');
+    expect(res.headers['vary']).toContain('Origin');
+  });
+
+  it('odmítne preflight OPTIONS pro cizí nebo null origin', async () => {
+    const app = require('../src/app');
+    const res = await request(app)
+      .options('/api/auth/me')
+      .set('Origin', 'null')
+      .set('Access-Control-Request-Method', 'POST');
+    expect(res.status).toBe(403);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('sanitizuje řídicí znaky v blokovaném originu při logování', async () => {
+    const logger = require('../src/services/logger');
+    logger.warn.mockClear();
+    const { sanitizeOriginForLog } = require('../src/utils/corsOrigins');
+    expect(sanitizeOriginForLog('https://evil.test\r\nFAKE LOG')).toBe('https://evil.test FAKE LOG');
+    const app = require('../src/app');
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set('Origin', 'https://evil.test');
+    expect(res.status).toBe(403);
+    const corsWarns = logger.warn.mock.calls.filter((c) => String(c[0]).includes('CORS Blocked'));
+    expect(corsWarns.length).toBeGreaterThan(0);
+  });
+
+  it('vystaví povolené response hlavičky (X-Request-Id, RateLimit)', async () => {
+    const app = require('../src/app');
+    const res = await request(app)
+      .get('/api/auth/me')
+      .set('Origin', 'https://nexus-sync-8d50b.web.app');
+    expect(res.headers['access-control-expose-headers']).toContain('X-Request-Id');
+    expect(res.headers['access-control-expose-headers']).toContain('RateLimit-Remaining');
   });
 });

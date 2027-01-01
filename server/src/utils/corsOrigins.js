@@ -21,6 +21,7 @@
  */
 
 const logger = require('../services/logger');
+const { stripControlChars } = require('./redact');
 
 /** Firebase hosting. Dvě jména na projekt: `.web.app` a `.firebaseapp.com`. */
 const FIREBASE_ORIGINS = [
@@ -43,29 +44,104 @@ const DEV_ORIGINS = [
   'http://localhost:3000'
 ];
 
+/** Explicitní povolené HTTP metody pro CORS preflight. */
+const CORS_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+
+/** Explicitní povolené hlavičky požadavků (Authorization, API klíč, Relay auth, Request ID). */
+const CORS_ALLOWED_HEADERS = [
+  'Authorization',
+  'Content-Type',
+  'X-API-KEY',
+  'X-Installation-Id',
+  'X-Device-Secret',
+  'X-Request-Id'
+];
+
+/** Hlavičky bezpečně čitelné z prohlížeče (trasování + rate-limit kvóty). */
+const CORS_EXPOSED_HEADERS = [
+  'X-Request-Id',
+  'RateLimit-Limit',
+  'RateLimit-Remaining',
+  'RateLimit-Reset'
+];
+
+/** Cache preflight odpovědi v prohlížeči (10 minut). */
+const CORS_MAX_AGE = 600;
+
+const ALLOWED_PROTOCOLS = new Set(['https:', 'http:', 'capacitor:']);
+const MAX_LOG_ORIGIN_LENGTH = 200;
+
 const jeProdukce = () => process.env.NODE_ENV === 'production';
+
+const sanitizeOriginForLog = (origin) => (
+  stripControlChars(String(origin ?? '')).slice(0, MAX_LOG_ORIGIN_LENGTH)
+);
+
+/**
+ * Normalizuje origin z konfigurace a vyřadí nebezpečné hodnoty (`*`, `null`,
+ * neplatné URL, v produkci také prosté `http://`).
+ */
+const normalizeConfiguredOrigin = (rawOrigin) => {
+  const trimmed = String(rawOrigin || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+
+  if (trimmed === '*' || trimmed.toLowerCase() === 'null') {
+    logger.warn(`Ignoring unsafe origin in ALLOWED_ORIGINS: ${sanitizeOriginForLog(trimmed)}`);
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    logger.warn(`Ignoring invalid origin in ALLOWED_ORIGINS: ${sanitizeOriginForLog(trimmed)}`);
+    return null;
+  }
+
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
+    logger.warn(`Ignoring unsupported protocol in ALLOWED_ORIGINS: ${sanitizeOriginForLog(trimmed)}`);
+    return null;
+  }
+
+  if (jeProdukce() && parsed.protocol === 'http:') {
+    logger.warn(`Ignoring insecure http origin in production ALLOWED_ORIGINS: ${sanitizeOriginForLog(trimmed)}`);
+    return null;
+  }
+
+  if (parsed.protocol === 'capacitor:') {
+    return `${parsed.protocol}//${parsed.host}`;
+  }
+
+  return parsed.origin;
+};
 
 const zPromenne = () => (process.env.ALLOWED_ORIGINS || '')
   .split(',')
-  .map(o => o.trim())
+  .map(normalizeConfiguredOrigin)
   .filter(Boolean);
 
 /**
  * Celý seznam. Čte se za běhu, ne při načtení modulu, aby šel v testech
  * měnit a aby restart s jinou `ALLOWED_ORIGINS` zabral bez dalších zásahů.
  */
-const povoleneOriginy = () => [
+const povoleneOriginy = () => Array.from(new Set([
   ...zPromenne(),
   ...FIREBASE_ORIGINS,
   ...CAPACITOR_ORIGINS,
   ...(jeProdukce() ? [] : DEV_ORIGINS)
-];
+]));
 
 /**
  * Požadavek bez originu (mobilní aplikace, curl, server-to-server) prochází.
  * CORS chrání prohlížeč před cizí stránkou, ne API před klientem bez prohlížeče.
+ * Hodnota `'null'` (např. sandboxed iframe) se vždy odmítá.
  */
-const originPovolen = (origin) => !origin || povoleneOriginy().includes(origin);
+const originPovolen = (origin) => {
+  if (!origin) return true;
+  if (typeof origin !== 'string') return false;
+  if (origin === '*' || origin.toLowerCase() === 'null') return false;
+  return povoleneOriginy().includes(origin);
+};
 
 let jizVarovano = false;
 
@@ -88,6 +164,12 @@ module.exports = {
   FIREBASE_ORIGINS,
   CAPACITOR_ORIGINS,
   DEV_ORIGINS,
+  CORS_METHODS,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
+  CORS_MAX_AGE,
+  normalizeConfiguredOrigin,
+  sanitizeOriginForLog,
   povoleneOriginy,
   originPovolen,
   varujKdyzChybiWebOrigin
