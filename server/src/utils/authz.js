@@ -1,4 +1,10 @@
 const { normalizeRole } = require('./roleUtils');
+const { DEFAULT_ROLE_PERMISSIONS, parsePermissions } = require('../constants/permissions');
+
+const DEFAULT_ROLE_PERMISSIONS_BY_KEY = Object.entries(DEFAULT_ROLE_PERMISSIONS).reduce((acc, [name, perms]) => {
+  acc[normalizeRole(name)] = perms;
+  return acc;
+}, {});
 
 const roleName = (role) => {
   if (!role) return '';
@@ -28,6 +34,33 @@ const isManagerRole = (role) => {
     ['agency_admin', 'admin', 'manager', 'senior_manager', 'senior_operator'].includes(normalized);
 };
 
+const resolveRolePermissions = (role) => {
+  const normalized = normalizedRoleName(role);
+  const aliasKey = normalized === 'modelka'
+    ? 'model'
+    : (normalized === 'owner' ? 'app_owner' : normalized);
+  const defaults = DEFAULT_ROLE_PERMISSIONS_BY_KEY[aliasKey] || {};
+  const overrides = typeof role === 'object' && role !== null
+    ? parsePermissions(role.permissions)
+    : {};
+
+  return {
+    ...defaults,
+    ...overrides
+  };
+};
+
+const hasPermission = (role, permissionKey) => {
+  if (!role || !permissionKey) return false;
+  const resolved = resolveRolePermissions(role);
+  return resolved[permissionKey] === true;
+};
+
+const hasAnyPermission = (role, permissionKeys = []) => {
+  if (!Array.isArray(permissionKeys) || permissionKeys.length === 0) return false;
+  return permissionKeys.some((key) => hasPermission(role, key));
+};
+
 const requireAppOwner = (req, res, next) => {
   if (!isAppOwnerRole(req.user?.role)) {
     return res.status(403).json({ message: 'Access denied: App Owner role required' });
@@ -43,12 +76,65 @@ const requireManager = (req, res, next) => {
   next();
 };
 
+const requirePermission = (permissionKey, { allowAppOwner = true, allowWhen } = {}) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+
+  const userRole = req.user.role;
+  if (allowAppOwner && isAppOwnerRole(userRole)) {
+    return next();
+  }
+
+  if (typeof allowWhen === 'function' && allowWhen(req)) {
+    return next();
+  }
+
+  if (hasPermission(userRole, permissionKey)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    message: 'Insufficient permissions',
+    requiredPermission: permissionKey
+  });
+};
+
+const requireAnyPermission = (permissionKeys, { allowAppOwner = true, allowWhen } = {}) => (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+
+  const userRole = req.user.role;
+  if (allowAppOwner && isAppOwnerRole(userRole)) {
+    return next();
+  }
+
+  if (typeof allowWhen === 'function' && allowWhen(req)) {
+    return next();
+  }
+
+  if (hasAnyPermission(userRole, permissionKeys)) {
+    return next();
+  }
+
+  return res.status(403).json({
+    message: 'Insufficient permissions',
+    requiredPermissions: permissionKeys
+  });
+};
+
 module.exports = {
   roleName,
   normalizedRoleName,
   isAppOwnerRole,
   isManagerRole,
   isModelRole,
+  resolveRolePermissions,
+  hasPermission,
+  hasAnyPermission,
   requireAppOwner,
-  requireManager
+  requireManager,
+  requirePermission,
+  requireAnyPermission
 };

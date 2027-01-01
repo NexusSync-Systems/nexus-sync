@@ -5,7 +5,18 @@ const authMiddleware = require('../middleware/authMiddleware');
 const deviceOrUserAuth = require('../middleware/deviceOrUserAuth');
 const { validate } = require('../middleware/validate');
 const { createMessage, updateMessageStatus } = require('../middleware/schemas');
-const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
+const { isAppOwnerRole, isManagerRole, normalizedRoleName, requirePermission } = require('../utils/authz');
+const { parsePermissions } = require('../constants/permissions');
+
+// API access to messaging keeps Agency Admin allowed even though the client UI
+// hides the operational messaging tab for administrative roles (see usePermissions.js),
+// unless an explicit DB override sets messaging: false.
+const requireMessagingAccess = requirePermission('messaging', {
+  allowWhen: (req) => {
+    if (normalizedRoleName(req.user?.role) !== 'agency_admin') return false;
+    return parsePermissions(req.user?.role?.permissions).messaging !== false;
+  }
+});
 
 const requireMessageSimulation = (req, res, next) => {
   const simulationEnabled = process.env.NODE_ENV === 'test' ||
@@ -31,6 +42,7 @@ router.get('/outbox', deviceOrUserAuth, messageController.getOutbox);
 router.patch('/:messageId/status', deviceOrUserAuth, validate(updateMessageStatus), messageController.updateMessageStatus);
 
 router.use(authMiddleware);
+router.use(requireMessagingAccess);
 router.get('/:chatId', messageController.getMessages);
 router.post('/', validate(createMessage), messageController.createMessage);
 router.post('/simulate', requireMessageSimulation, messageController.simulateInbound);
