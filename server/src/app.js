@@ -159,21 +159,37 @@ app.use(helmet({
 
 // CORS: seznam povolenych originu je v utils/corsOrigins.js, spolecne
 // se Socket.IO. Driv byly dva a rozchazely se — viz komentar v tom souboru.
-const { originPovolen, varujKdyzChybiWebOrigin } = require('./utils/corsOrigins');
+const {
+  CORS_METHODS,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
+  CORS_MAX_AGE,
+  originPovolen,
+  sanitizeOriginForLog,
+  varujKdyzChybiWebOrigin
+} = require('./utils/corsOrigins');
 
 varujKdyzChybiWebOrigin();
 
-app.use(cors({
+const corsMiddleware = cors({
   origin: (origin, callback) => {
     if (originPovolen(origin)) {
       callback(null, true);
     } else {
-      logger.warn(`CORS Blocked for origin: ${origin}`);
-      callback(new Error(`CORS: Origin ${origin} not allowed`));
+      logger.warn(`CORS Blocked for origin: ${sanitizeOriginForLog(origin)}`);
+      callback(new Error('CORS: Origin not allowed'));
     }
   },
-  credentials: true
-}));
+  credentials: true,
+  methods: CORS_METHODS,
+  allowedHeaders: CORS_ALLOWED_HEADERS,
+  exposedHeaders: CORS_EXPOSED_HEADERS,
+  maxAge: CORS_MAX_AGE,
+  optionsSuccessStatus: 204
+});
+
+app.use(corsMiddleware);
+app.options('*', corsMiddleware);
 
 // Fix for Android native plugin sending non-standard "application/json; utf-8" (missing charset=)
 app.use((req, res, next) => {

@@ -8,6 +8,7 @@
  */
 
 const express = require('express');
+const cors = require('cors');
 const admin = require('firebase-admin');
 
 // Initialize Firebase
@@ -15,6 +16,32 @@ const admin = require('firebase-admin');
 const db = admin.firestore();
 
 const app = express();
+
+// Strict CORS allowlist (never use '*' together with credentials: true)
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter((o) => o && o !== '*' && o.toLowerCase() !== 'null');
+
+const corsMiddleware = cors({
+  origin: (origin, callback) => {
+    // Allow non-browser clients (mobile apps, curl, server-to-server)
+    if (!origin) return callback(null, true);
+    if (origin.toLowerCase() === 'null' || !ALLOWED_ORIGINS.includes(origin)) {
+      return callback(new Error('CORS: Origin not allowed'));
+    }
+    return callback(null, true);
+  },
+  credentials: true,
+  methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Authorization', 'Content-Type', 'X-API-KEY', 'X-Request-Id'],
+  exposedHeaders: ['X-Request-Id'],
+  maxAge: 600,
+  optionsSuccessStatus: 204
+});
+
+app.use(corsMiddleware);
+app.options('*', corsMiddleware);
 app.use(express.json());
 
 // ============================================================
@@ -422,8 +449,15 @@ app.get('/api/health', async (req, res) => {
 });
 
 // ============================================================
-// SERVER
+// ERROR HANDLER & SERVER
 // ============================================================
+
+app.use((err, _req, res, _next) => {
+  if (err && err.message && err.message.startsWith('CORS:')) {
+    return res.status(403).json({ error: 'Request blocked by CORS policy' });
+  }
+  return res.status(500).json({ error: 'Internal server error' });
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
