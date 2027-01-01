@@ -242,7 +242,7 @@ Frontend ✅:
 Backend ❌ (musíte implementovat):
 - [ ] Verify JWT token
 - [ ] Enforce agency isolation in SQL/queries
-- [ ] Validate permissions
+- [x] Validate permissions
 - [ ] Log all operations
 - [ ] Rate limiting
 - [ ] CORS configuration

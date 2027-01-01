@@ -1,5 +1,10 @@
 const prisma = require('../services/db');
 const logger = require('../services/logger');
+const { hasPermission, isManagerRole } = require('../utils/authz');
+
+function canAccessAnalytics(role) {
+  return hasPermission(role, 'analytics', { fallback: isManagerRole(role) });
+}
 
 class AnalyticsController {
   /**
@@ -8,6 +13,9 @@ class AnalyticsController {
    */
   async getDailyStats(req, res) {
     try {
+      if (!canAccessAnalytics(req.user?.role)) {
+        return res.status(403).json({ message: 'Insufficient permissions', permission: 'analytics' });
+      }
       const agencyId = req.user?.agencyId;
       if (!agencyId) return res.status(403).json({ message: 'No agency' });
 
@@ -34,6 +42,9 @@ class AnalyticsController {
    */
   async getSummary(req, res) {
     try {
+      if (!canAccessAnalytics(req.user?.role)) {
+        return res.status(403).json({ message: 'Insufficient permissions', permission: 'analytics' });
+      }
       const agencyId = req.user?.agencyId;
       if (!agencyId) return res.status(403).json({ message: 'No agency' });
 
@@ -80,6 +91,9 @@ class AnalyticsController {
    */
   async generateDaily(req, res) {
     try {
+      if (!canAccessAnalytics(req.user?.role)) {
+        return res.status(403).json({ message: 'Insufficient permissions', permission: 'analytics' });
+      }
       const agencyId = req.user?.agencyId;
       if (!agencyId) return res.status(403).json({ message: 'No agency' });
 

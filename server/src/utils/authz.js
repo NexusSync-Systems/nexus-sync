@@ -28,8 +28,55 @@ const isManagerRole = (role) => {
     ['agency_admin', 'admin', 'manager', 'senior_manager', 'senior_operator'].includes(normalized);
 };
 
+const parsePermissions = (role) => {
+  if (!role || typeof role !== 'object') return {};
+  const raw = role.permissions;
+  if (!raw) return {};
+
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+
+  return parsed;
+};
+
+const hasPermission = (role, permissionKey, options = {}) => {
+  if (isAppOwnerRole(role)) return true;
+  if (!permissionKey || typeof permissionKey !== 'string') return false;
+
+  const perms = parsePermissions(role);
+  if (Object.prototype.hasOwnProperty.call(perms, permissionKey)) {
+    return perms[permissionKey] === true;
+  }
+  if (perms.all === true) {
+    return true;
+  }
+
+  if (typeof options.fallback === 'boolean') {
+    return options.fallback;
+  }
+
+  return isManagerRole(role);
+};
+
+const setAuditReason = (res, reason) => {
+  if (res && res.locals) {
+    res.locals.auditReason = reason;
+  }
+};
+
 const requireAppOwner = (req, res, next) => {
   if (!isAppOwnerRole(req.user?.role)) {
+    setAuditReason(res, 'missing_app_owner_role');
     return res.status(403).json({ message: 'Access denied: App Owner role required' });
   }
   next();
@@ -38,7 +85,19 @@ const requireAppOwner = (req, res, next) => {
 // Manager+ (Agency Admin / Senior Operator / App Owner). Operatoři a Modelky ne.
 const requireManager = (req, res, next) => {
   if (!isManagerRole(req.user?.role)) {
+    setAuditReason(res, 'missing_manager_role');
     return res.status(403).json({ message: 'Insufficient permissions' });
+  }
+  next();
+};
+
+const requirePermission = (permissionKey, options = {}) => (req, res, next) => {
+  if (!hasPermission(req.user?.role, permissionKey, options)) {
+    setAuditReason(res, 'missing_permission');
+    return res.status(403).json({
+      message: 'Insufficient permissions',
+      permission: permissionKey
+    });
   }
   next();
 };
@@ -49,6 +108,9 @@ module.exports = {
   isAppOwnerRole,
   isManagerRole,
   isModelRole,
+  parsePermissions,
+  hasPermission,
   requireAppOwner,
-  requireManager
+  requireManager,
+  requirePermission
 };

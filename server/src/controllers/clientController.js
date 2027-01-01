@@ -1,6 +1,7 @@
 const prisma = require('../services/db');
 const logger = require('../services/logger');
 const { getPhoneLookupValues, normalizePhoneNumber } = require('../utils/phoneNumber');
+const { hasPermission, isManagerRole } = require('../utils/authz');
 
 /**
  * Client Controller (CRM)
@@ -90,7 +91,11 @@ exports.updateClient = async (req, res) => {
 
 exports.getClientStats = async (req, res) => {
   try {
+    if (!hasPermission(req.user?.role, 'analytics', { fallback: isManagerRole(req.user?.role) })) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'analytics' });
+    }
     const { agencyId } = req.user;
+    if (!agencyId) return res.status(403).json({ message: 'No agency' });
     
     const [totalClients, vipClients, totalRevenue] = await Promise.all([
       prisma.client.count({ where: { agencyId } }),
