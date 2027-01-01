@@ -2,11 +2,22 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const path = require('path');
-const rateLimit = require('express-rate-limit');
 const logger = require('./services/logger');
 const { sendAlert } = require('./services/alertService');
 const billingController = require('./controllers/billingController');
 const auditMiddleware = require('./middleware/auditMiddleware');
+const {
+  globalLimiter,
+  authIpLimiter,
+  authEmailLimiter,
+  writeLimiter,
+  deviceLimiter,
+  analyticsLimiter,
+  billingWebhookLimiter,
+  webhookLimiter,
+  aiLimiter,
+  smsLimiter
+} = require('./middleware/rateLimiters');
 
 // ── Startup: enforce required secrets ────────────────────────────────────────
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
@@ -68,87 +79,6 @@ app.use(auditMiddleware);
 
 // Static file serving for downloads (access logged by auditMiddleware)
 app.use('/downloads', express.static(path.join(__dirname, '..', 'public', 'downloads')));
-
-// Rate limiting: global 5000 req/15min
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 5000,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: 'Too many requests, please try again later.' }
-});
-
-// Auth brute-force protection — two independent layers, whichever trips first:
-//  1) per-IP: caps total auth attempts from a single source, so password spraying
-//     across many accounts from one IP is throttled (dřív se klíčovalo e-mailem,
-//     takže různé e-maily nesdílely counter a spraying prošel).
-//  2) per-email: caps attempts against a single account, stopping targeted
-//     brute-force even from rotating IPs.
-const authIpLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => req.ip,
-  message: { message: 'Too many auth attempts, please try again later.' }
-});
-
-const authEmailLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  // Bije jen tam, kde je v těle e-mail (login / reset / register); ostatní auth
-  // endpointy (refresh, logout, …) se přeskočí a řídí se jen per-IP limitem.
-  skip: (req) => !req.body?.email,
-  keyGenerator: (req) => `email:${req.body.email.toLowerCase()}`,
-  message: { message: 'Too many attempts for this account, please try again later.' }
-});
-
-// Write operations (POST/PUT/PATCH/DELETE): 1000 req/15min
-const writeLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 1000,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' || req.originalUrl.includes('/webrtc/'),
-  message: { message: 'Too many write requests, please try again later.' }
-});
-
-// Device endpoints: 3000 req/15min (relay polling every 15s).
-// WebRTC signaling is exempt here — it has its own dedicated limiter so bursty
-// ICE traffic is isolated from SMS-relay polling on the same IP.
-const deviceLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 3000,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.originalUrl.includes('/webrtc/'),
-  message: { message: 'Too many device requests, please try again later.' }
-});
-
-// Analytics: 600 req/15min
-const analyticsLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 600,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: 'Too many analytics requests, please try again later.' }
-});
-
-const positiveIntEnv = (name, fallback) => {
-  const parsed = Number.parseInt(process.env[name], 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-};
-
-// Public Stripe webhook: keep raw body for signature verification, but rate-limit abuse.
-const billingWebhookLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: positiveIntEnv('BILLING_WEBHOOK_RATE_LIMIT', 300),
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: 'Too many billing webhook requests, please try again later.' }
-});
 
 app.use(helmet({
   contentSecurityPolicy: false, // API server, no HTML pages
@@ -224,12 +154,15 @@ app.use((req, _res, next) => {
 });
 
 // Apply global limiter to all API routes
-app.use('/api/', limiter);
+app.use('/api/', globalLimiter);
 // Per-route granular limiters
 app.use('/api/auth', authIpLimiter, authEmailLimiter);
 app.use('/api/device', deviceLimiter);
 app.use('/api/trackers', deviceLimiter);
 app.use('/api/analytics', analyticsLimiter);
+app.use('/api/webhooks', webhookLimiter);
+app.use('/api/ai', aiLimiter);
+app.use('/api/sms', smsLimiter);
 // Write operation limiter for mutation-heavy routes
 app.use('/api/profiles', writeLimiter);
 app.use('/api/bookings', writeLimiter);
@@ -239,7 +172,21 @@ app.use('/api/blacklist', writeLimiter);
 app.use('/api/agency', writeLimiter);
 app.use('/api/clients', writeLimiter);
 app.use('/api/calls', writeLimiter);
-// SOS has no extra limiter — safety-critical
+app.use('/api/inventory', writeLimiter);
+app.use('/api/notes', writeLimiter);
+app.use('/api/subscriptions', writeLimiter);
+app.use('/api/payouts', writeLimiter);
+app.use('/api/billing', writeLimiter);
+app.use('/api/sip', writeLimiter);
+app.use('/api/trunks', writeLimiter);
+app.use('/api/qa', writeLimiter);
+app.use('/api/referrals', writeLimiter);
+app.use('/api/developer/keys', writeLimiter);
+app.use('/api/salon-keys', writeLimiter);
+app.use('/api/team-chat', writeLimiter);
+app.use('/api/vultr', writeLimiter);
+app.use('/api/hetzner', writeLimiter);
+// SOS & emergencies have no extra limiter — safety-critical
 
 if (process.env.NODE_ENV !== 'test') {
   const { ensureSchemaIntegrity } = require('./services/schemaService');

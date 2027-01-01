@@ -9,6 +9,7 @@
 
 const express = require('express');
 const cors = require('cors');
+const rateLimit = require('express-rate-limit');
 const admin = require('firebase-admin');
 
 // Initialize Firebase
@@ -16,6 +17,25 @@ const admin = require('firebase-admin');
 const db = admin.firestore();
 
 const app = express();
+app.set('trust proxy', 1);
+
+// Global & write rate limiters (configure limits via env vars as needed)
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number.parseInt(process.env.API_GLOBAL_RATE_LIMIT, 10) || 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' }
+});
+
+const writeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number.parseInt(process.env.WRITE_RATE_LIMIT, 10) || 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS',
+  message: { error: 'Too many write requests, please try again later.' }
+});
 
 // Strict CORS allowlist (never use '*' together with credentials: true)
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
@@ -42,7 +62,8 @@ const corsMiddleware = cors({
 
 app.use(corsMiddleware);
 app.options('*', corsMiddleware);
-app.use(express.json());
+app.use('/api/', apiLimiter, writeLimiter);
+app.use(express.json({ limit: '64kb' }));
 
 // ============================================================
 // MIDDLEWARE

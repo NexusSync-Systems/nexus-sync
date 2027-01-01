@@ -66,6 +66,7 @@ const apiKeyAuth = async (req, res, next) => {
 
     // 6. Attach context to request
     req.agency = apiKeyRecord.agency;
+    req.apiKeyId = apiKeyRecord.id;
     req.apiKeyScopes = apiKeyRecord.scopes.split(',').map(s => s.trim());
     
     next();

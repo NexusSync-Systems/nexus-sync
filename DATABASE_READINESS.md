@@ -244,7 +244,7 @@ Backend ❌ (musíte implementovat):
 - [ ] Enforce agency isolation in SQL/queries
 - [ ] Validate permissions
 - [ ] Log all operations
-- [ ] Rate limiting
+- [x] Rate limiting *(implementováno v `server/src/middleware/rateLimiters.js`, `server/src/app.js`, `server/src/routes/deviceRoutes.js`, `server/src/routes/api/v1/publicApiRoutes.js` a `BACKEND_EXAMPLE.js`)*
 - [x] CORS configuration *(implementováno v `server/src/utils/corsOrigins.js`, `server/src/app.js`, `server/src/services/socket.js` a `BACKEND_EXAMPLE.js`)*
 - [ ] HTTPS enforcement
 
