@@ -1,20 +1,22 @@
-const jwt = require('jsonwebtoken');
 const prisma = require('../services/db');
+const logger = require('../services/logger');
+const {
+  parseBearerToken,
+  verifySessionJwt,
+  isRelayTokenVersionValid,
+  isJwtError
+} = require('../utils/jwt');
 
 module.exports = async (req, res, next) => {
+  const safePath = String(req.originalUrl || req.path || '').split('?')[0];
+
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = parseBearerToken(req.headers.authorization);
+    if (!token) {
       return res.status(401).json({ message: 'No token provided' });
     }
 
-    const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-
-    // Single-purpose tokens (e.g. password reset) must not act as session bearers.
-    if (decoded.type === 'password_reset') {
-      return res.status(401).json({ message: 'Invalid token type' });
-    }
+    const decoded = verifySessionJwt(token);
 
     // Jediný DB lookup: čerstvá role (autorita) + tokenVersion (revokace relay tokenů).
     // #7: NIKDY nedůvěřujeme roli zapečené v JWT — zastará, jakmile admin uživateli
@@ -29,7 +31,7 @@ module.exports = async (req, res, next) => {
 
     // Relay tokeny (automatizace) jsou revokovatelné přes user.tokenVersion.
     if (decoded.type === 'relay') {
-      if (!dbUser || (decoded.tv || 0) !== (dbUser.tokenVersion || 0)) {
+      if (!dbUser || !isRelayTokenVersionValid(decoded.tv, dbUser.tokenVersion)) {
         return res.status(401).json({ message: 'Relay token revoked' });
       }
     }
@@ -43,7 +45,29 @@ module.exports = async (req, res, next) => {
 
     req.user = decoded;
     next();
-  } catch {
-    return res.status(401).json({ message: 'Invalid or expired token' });
+  } catch (err) {
+    if (err?.code === 'INVALID_TOKEN_TYPE') {
+      logger.warn('[Auth] Invalid token type rejected', {
+        ip: req.ip,
+        path: safePath
+      });
+      return res.status(401).json({ message: 'Invalid token type' });
+    }
+
+    if (isJwtError(err)) {
+      logger.warn('[Auth] JWT verification failed', {
+        errorType: err.name,
+        ip: req.ip,
+        path: safePath
+      });
+      return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+
+    logger.error('[Auth] Unexpected auth error', {
+      error: err?.message,
+      ip: req.ip,
+      path: safePath
+    });
+    return res.status(500).json({ message: 'Authentication service error' });
   }
 };

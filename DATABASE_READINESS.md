@@ -240,7 +240,7 @@ Frontend ✅:
 - ✅ Audit logging prepared
 
 Backend ❌ (musíte implementovat):
-- [ ] Verify JWT token
+- [x] Verify JWT token (implementováno v `server/src/utils/jwt.js`, `server/src/middleware/authMiddleware.js`, `server/src/services/socket.js` a `server/src/controllers/authController.js`)
 - [ ] Enforce agency isolation in SQL/queries
 - [ ] Validate permissions
 - [ ] Log all operations

@@ -2,11 +2,34 @@ const { Server } = require('socket.io');
 
 let io;
 
-const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const prisma = require('./db');
 const logger = require('./logger');
 const { originPovolen } = require('../utils/corsOrigins');
+const {
+  verifySessionJwt,
+  isRelayTokenVersionValid,
+  isJwtError
+} = require('../utils/jwt');
+
+const SAFE_SOCKET_AUTH_MESSAGES = new Set([
+  'No token provided',
+  'Relay token revoked',
+  'Invalid API key',
+  'API key expired',
+  'API key missing relay:bridge scope',
+  'Invalid token type'
+]);
+
+function getPublicSocketAuthErrorMessage(err) {
+  if (err?.code === 'INVALID_TOKEN_TYPE') {
+    return 'Authentication error: Invalid token type';
+  }
+  if (SAFE_SOCKET_AUTH_MESSAGES.has(err?.message)) {
+    return `Authentication error: ${err.message}`;
+  }
+  return 'Authentication error: Invalid or expired token';
+}
 
 // Ověří socket handshake auth a vrátí socket.user context (nebo hodí chybu).
 // Dvě cesty:
@@ -16,8 +39,10 @@ const { originPovolen } = require('../utils/corsOrigins');
 //   - JWT (auth.token): operátoři (web) a relay telefon. Relay tokeny jsou
 //     revokovatelné přes user.tokenVersion (tv).
 async function resolveSocketUser(auth = {}) {
-  if (auth.apiKey) {
-    const [keyId, secret] = String(auth.apiKey).split('.');
+  const safeAuth = auth && typeof auth === 'object' ? auth : {};
+  if (safeAuth.apiKey) {
+    if (typeof safeAuth.apiKey !== 'string') throw new Error('Invalid API key');
+    const [keyId, secret] = safeAuth.apiKey.split('.');
     if (!keyId || !secret) throw new Error('Invalid API key');
     const rec = await prisma.apiKey.findUnique({ where: { keyId } });
     if (!rec || !(await bcrypt.compare(secret, rec.keyHash))) throw new Error('Invalid API key');
@@ -27,12 +52,12 @@ async function resolveSocketUser(auth = {}) {
     prisma.apiKey.update({ where: { id: rec.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
     return { agencyId: rec.agencyId, type: 'agent', apiKeyId: rec.id };
   }
-  const token = auth.token;
+  const token = safeAuth.token;
   if (!token) throw new Error('No token provided');
-  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  const decoded = verifySessionJwt(token);
   if (decoded.type === 'relay') {
     const user = await prisma.user.findUnique({ where: { id: decoded.userId }, select: { tokenVersion: true } });
-    if (!user || (decoded.tv || 0) !== (user.tokenVersion || 0)) throw new Error('Relay token revoked');
+    if (!user || !isRelayTokenVersionValid(decoded.tv, user.tokenVersion)) throw new Error('Relay token revoked');
   }
   return decoded;
 }
@@ -63,15 +88,24 @@ const init = (server) => {
 
   // Authentication Middleware for Socket.io
   io.use(async (socket, next) => {
-    const auth = socket.handshake.auth || {};
+    const rawAuth = socket.handshake?.auth;
+    const auth = rawAuth && typeof rawAuth === 'object' ? rawAuth : {};
     try {
       socket.user = await resolveSocketUser({
         apiKey: auth.apiKey,
-        token: auth.token || socket.handshake.query.token,
+        token: auth.token || socket.handshake?.query?.token,
       });
       next();
     } catch (err) {
-      next(new Error('Authentication error: ' + err.message));
+      const reason = isJwtError(err)
+        ? err.name
+        : (SAFE_SOCKET_AUTH_MESSAGES.has(err?.message) ? err.message : 'auth_failed');
+      logger.warn('[Socket Auth] Handshake rejected', {
+        errorType: err?.name || 'Error',
+        reason,
+        socketId: socket.id
+      });
+      next(new Error(getPublicSocketAuthErrorMessage(err)));
     }
   });
 

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const prisma = require('../services/db');
 const { logAction } = require('./auditController');
 const { isAppOwnerRole } = require('../utils/authz');
+const { JWT_ALGORITHM } = require('../utils/jwt');
 const { sendPasswordReset, sendWelcomeEmail, sendAgencyRegistrationEmail } = require('../services/emailService');
 
 const ACCESS_TOKEN_EXPIRY = '1h';
@@ -167,7 +168,7 @@ function generateAccessToken(user) {
       }
     },
     process.env.JWT_SECRET,
-    { expiresIn: ACCESS_TOKEN_EXPIRY }
+    { expiresIn: ACCESS_TOKEN_EXPIRY, algorithm: JWT_ALGORITHM }
   );
 }
 
@@ -185,7 +186,7 @@ function generateRelayToken(user) {
       tv: user.tokenVersion || 0 // revokace: musí sedět s user.tokenVersion
     },
     process.env.JWT_SECRET,
-    { expiresIn: '30d' } // Long-lived for automation (revokovatelné přes tokenVersion)
+    { expiresIn: '30d', algorithm: JWT_ALGORITHM } // Long-lived for automation (revokovatelné přes tokenVersion)
   );
 }
 
@@ -476,7 +477,7 @@ exports.resetPasswordRequest = async (req, res) => {
       const resetToken = jwt.sign(
         { userId: user.id, type: 'password_reset' },
         secret,
-        { expiresIn: '1h' }
+        { expiresIn: '1h', algorithm: JWT_ALGORITHM }
       );
       console.log(`[RESET] Password reset requested for ${email}`);
       await sendPasswordReset(email, resetToken).catch(err => {
@@ -497,32 +498,52 @@ exports.resetPasswordConfirm = async (req, res) => {
     if (!resetToken || !password) {
       return res.status(400).json({ message: 'Token and new password are required' });
     }
+    if (typeof resetToken !== 'string') {
+      return res.status(400).json({ message: 'Invalid token' });
+    }
     const pwError = validatePassword(password);
     if (pwError) return res.status(400).json({ message: pwError });
 
     // Dekóduj bez ověření, ať zjistíš uživatele — secret pro ověření závisí na jeho
     // aktuálním hesle (viz resetPasswordRequest).
     const decodedToken = jwt.decode(resetToken);
-    if (!decodedToken || decodedToken.type !== 'password_reset' || !decodedToken.userId) {
+    if (
+      !decodedToken ||
+      typeof decodedToken !== 'object' ||
+      Array.isArray(decodedToken) ||
+      decodedToken.type !== 'password_reset' ||
+      typeof decodedToken.userId !== 'string' ||
+      decodedToken.userId.trim().length === 0
+    ) {
       return res.status(400).json({ message: 'Invalid token' });
     }
 
     const user = await prisma.user.findUnique({ where: { id: decodedToken.userId } });
-    if (!user) return res.status(400).json({ message: 'Invalid user' });
+    if (!user) return res.status(400).json({ message: 'Invalid or expired reset token' });
 
     let decoded;
     try {
       // Secret = JWT_SECRET + hash hesla → jednorázový token; HS256 zafixované.
       const secret = process.env.JWT_SECRET + user.password;
-      decoded = jwt.verify(resetToken, secret, { algorithms: ['HS256'] });
+      decoded = jwt.verify(resetToken, secret, { algorithms: [JWT_ALGORITHM] });
     } catch {
+      return res.status(400).json({ message: 'Invalid or expired reset token' });
+    }
+
+    if (
+      !decoded ||
+      typeof decoded !== 'object' ||
+      Array.isArray(decoded) ||
+      decoded.type !== 'password_reset' ||
+      decoded.userId !== user.id
+    ) {
       return res.status(400).json({ message: 'Invalid or expired reset token' });
     }
 
     const hashedPassword = await bcrypt.hash(password, 12);
     await prisma.user.update({
       where: { id: decoded.userId },
-      data: { password: hashedPassword },
+      data: { password: hashedPassword, tokenVersion: { increment: 1 } },
     });
 
     // Po resetu hesla zneplatni všechny existující session — jinak by případný
