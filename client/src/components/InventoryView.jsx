@@ -2,9 +2,8 @@ import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useNexus } from '../context/ContextHook';
 import { API_BASE } from '../constants/config';
 import {
-  Package as PackageIcon, MapPin, AlertTriangle, Plus, Search, Filter,
-  ChevronDown, CheckCircle2, XCircle, RefreshCw, MoreVertical,
-  Minus, Check, X, Trash2, Edit2
+  Package as PackageIcon, MapPin, AlertTriangle, Plus, Search,
+  CheckCircle2, XCircle, RefreshCw, Check, X, Trash2
 } from 'lucide-react';
 
 
@@ -12,8 +11,7 @@ const InventoryView = () => {
   const nexus = useNexus();
   const { 
     t = (k) => k, 
-    token = '',
-    lang: _lang = 'cz'
+    token = ''
   } = nexus || {};
 
   const isMobile = typeof window !== 'undefined' ? window.innerWidth < 768 : false;
@@ -48,7 +46,7 @@ const InventoryView = () => {
         const updated = await res.json(); 
         setItems(p => p.map(i => i.id === id ? updated : i)); 
       }
-    } catch (_err) { console.error('[Inventory] update quantity _err:', _err); }
+    } catch (err) { console.error('[Inventory] update quantity error:', err); }
     setEditingQty(null);
   };
 
@@ -67,8 +65,8 @@ const InventoryView = () => {
       ]);
       if (locsRes.ok) setLocations(await locsRes.json());
       if (itemsRes.ok) setItems(await itemsRes.json());
-    } catch (_err) {
-      console.error('[Inventory] fetch failed:', _err);
+    } catch (err) {
+      console.error('[Inventory] fetch failed:', err);
       setFetchError(true);
     } finally {
       setLoading(false);
@@ -87,7 +85,7 @@ const InventoryView = () => {
       });
       if (res.ok) { const loc = await res.json(); setLocations(p => [...p, loc]); }
       else console.error('[Inventory] add location failed:', res.status);
-    } catch (_err) { console.error('[Inventory] add location _err:', _err); }
+    } catch (err) { console.error('[Inventory] add location error:', err); }
     setNewLocationName(''); setIsAddingLocation(false);
   };
 
@@ -96,7 +94,7 @@ const InventoryView = () => {
     try {
       const res = await fetch(`${API_BASE}/inventory/locations/${id}`, { method: 'DELETE', headers });
       if (res.ok) { setLocations(p => p.filter(l => l.id !== id)); setItems(p => p.filter(i => i.locationId !== id)); }
-    } catch (_err) { console.error('[Inventory] delete location _err:', _err); }
+    } catch (err) { console.error('[Inventory] delete location error:', err); }
   };
 
   const handleAddItem = async () => {
@@ -106,7 +104,7 @@ const InventoryView = () => {
         method: 'POST', headers, body: JSON.stringify(newItem)
       });
       if (res.ok) { const item = await res.json(); setItems(p => [...p, item]); setAddItemModal(false); setNewItem({ name: '', quantity: 0, threshold: 10, locationId: '', unit: 'pieces' }); }
-    } catch (_err) { console.error('[Inventory] add item _err:', _err); }
+    } catch (err) { console.error('[Inventory] add item error:', err); }
   };
 
   const handleDeleteItem = async (id) => {
@@ -114,7 +112,7 @@ const InventoryView = () => {
     try {
       const res = await fetch(`${API_BASE}/inventory/items/${id}`, { method: 'DELETE', headers });
       if (res.ok) setItems(p => p.filter(i => i.id !== id));
-    } catch (_err) { console.error('[Inventory] delete item _err:', _err); }
+    } catch (err) { console.error('[Inventory] delete item error:', err); }
   };
 
   // ── Derived ───────────────────────────────────────────────────────────────
@@ -134,7 +132,7 @@ const InventoryView = () => {
     };
   }, [items, selectedLocation]);
 
-  const getColor = (q, t) => q === 0 ? 'var(--error-color)' : q <= t ? 'var(--warning-color)' : 'var(--success-color)';
+  const getColor = (q, thr) => q === 0 ? 'var(--error-color)' : q <= thr ? 'var(--warning-color)' : 'var(--success-color)';
   const getLabel = (q, thr) => q === 0 ? (t?.outOfStock || 'Out of Stock') : q <= thr ? (t?.lowStock || 'Low Stock') : (t?.inStock || 'In Stock');
   const locName = (id) => locations.find(l => l.id === id)?.name || id;
 

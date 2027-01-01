@@ -27,10 +27,10 @@ const syncTokenToServer = async () => {
     );
     registeredFcmToken = lastFcmToken;
     console.log('[Push] Token registered with server');
-  } catch (_err) {
+  } catch (err) {
     // Necháme registeredFcmToken nenastavené, aby se to zkusilo znovu, jakmile
     // přijde čerstvý přístupový token (typicky po jeho obnovení).
-    console.error('[Push] Token registration failed:', _err.message);
+    console.error('[Push] Token registration failed:', err.message);
   }
 };
 
@@ -62,8 +62,8 @@ export const initPushNotifications = async (apiBase, token, onNotification) => {
       await syncTokenToServer();
     });
 
-    PushNotifications.addListener('registrationError', (_err) => {
-      console.error('[Push] Registration _err:', _err);
+    PushNotifications.addListener('registrationError', (err) => {
+      console.error('[Push] Registration error:', err);
     });
 
     PushNotifications.addListener('pushNotificationReceived', (notification) => {
@@ -79,9 +79,9 @@ export const initPushNotifications = async (apiBase, token, onNotification) => {
     });
 
     await PushNotifications.register();
-  } catch (_err) {
+  } catch (err) {
     listenersAttached = false;
-    console.warn('[Push] Init failed (not native?):', _err.message);
+    console.warn('[Push] Init failed (not native?):', err.message);
   }
 };
 
@@ -90,7 +90,7 @@ export const removePushListeners = async () => {
     await PushNotifications.removeAllListeners();
     listenersAttached = false;
     registeredFcmToken = null;
-  } catch (_err) {
-    console.warn('[Push] Failed to remove listeners:', _err.message);
+  } catch (err) {
+    console.warn('[Push] Failed to remove listeners:', err.message);
   }
 };

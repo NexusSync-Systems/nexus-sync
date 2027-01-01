@@ -56,30 +56,29 @@
    - `PushService` - FCM integration for background alerts
    - `API Client` - Unified frontend-to-backend bridge
 
-### 🔄 Probíhá
+### ✅ Dokončeno (ESLint cleanup)
 
-- Oprava zbývajících ESLint chyb (135 errors)
-  - Unused variables v `DatabaseAdapters.js` a `InventoryView.jsx`.
-  - Missing dependencies v hooks (`useOmnichannel`).
-  - Empty block statements (`pushService.js`).
+- **Oprava ESLint chyb (0 errors v `client`)** ✓
+  - Opraveny zbytky předchozí hromadné úpravy (`this.databas_err` → `this.database` v `DatabaseAdapters.js`, návratový klíč `_err` → `error` v `useAuth.js` a `useOmnichannel`).
+  - Odstraněny nepoužité importy a proměnné v `InventoryView.jsx` a `Views/InventoryView.jsx`, odstraněno zastínění `t` v `getColor`.
+  - Vyčištěno pojmenování chybových parametrů a logů v `pushService.js` (žádné prázdné bloky).
+  - V `useOmnichannel` je cleanup vázán na lokální instanci `service` vytvořenou v efektu.
+  - Zbývající `react-hooks/*` nálezy z `eslint-plugin-react-hooks` 7.1 jsou záměrně ponechány na úrovni `'warn'` v `client/eslint.config.js`.
 
 ### ⏳ Na Vyřízení (ToDo)
 
-1. **Oprava zbývajících linting chyb**
-   - Vyřešit zbývající `no-unused-vars` a hook dependencies.
-
-2. **Backend implementace (Omnichannel Extensions)**
+1. **Backend implementace (Omnichannel Extensions)**
    - Rozšíření `messageController` pro generic WhatsApp/WebChat routing (pokud bude vyžadováno nad rámec stávajícího Relay).
 
-3. **Integration do InboxView**
+2. **Integration do InboxView**
    - Sjednocené rozhraní využívající nové Omnichannel služby nad stávajícím API.
 
-4. **Testing**
+3. **Testing**
    - Unit tests pro services
    - Integration tests pro omnichannel flow
    - E2E tests
 
-5. **Deployment**
+4. **Deployment**
    - Environment configuration
    - API credentials setup
    - Performance optimization

@@ -26,9 +26,10 @@ export const useOmnichannel = (config = {}) => {
 
   // Initialize communication service
   useEffect(() => {
+    let service = null;
     try {
       const initialConfig = configRef.current || {};
-      const service = new CommunicationService(initialConfig);
+      service = new CommunicationService(initialConfig);
       
       const adapterFactories = {
         whatsapp: (channelConfig) => new WhatsAppAdapter(channelConfig),
@@ -53,11 +54,11 @@ export const useOmnichannel = (config = {}) => {
               ...prev,
               [channelName]: { connected: true, ...channelConfig }
             }));
-          } catch (_err) {
-            console.warn(`Failed to connect ${channelName}:`, _err);
+          } catch (err) {
+            console.warn(`Failed to connect ${channelName}:`, err);
             setChannels(prev => ({
               ...prev,
-              [channelName]: { connected: false, _err: _err.message }
+              [channelName]: { connected: false, error: err.message }
             }));
           }
         }
@@ -76,18 +77,16 @@ export const useOmnichannel = (config = {}) => {
       });
 
       commServiceRef.current = service;
-    } catch (_err) {
-      setError(_err);
-      console.error('Omnichannel initialization error:', _err);
+    } catch (err) {
+      setError(err);
+      console.error('Omnichannel initialization error:', err);
     }
 
     return () => {
-      // Cleanup
-      if (commServiceRef.current) {
-        // We use config to know which adapters were registered instead of channels state
-        // to avoid infinite loops from stale closures
+      // Cleanup uses the local service instance captured for this effect
+      if (service) {
         Object.keys(configRef.current || {}).forEach(channelName => {
-          const adapter = commServiceRef.current.getAdapter(channelName);
+          const adapter = service.getAdapter(channelName);
           adapter?.disconnect?.();
         });
       }
