@@ -1,5 +1,6 @@
 const prisma = require('../services/db');
 const logger = require('../services/logger');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 class EmergencyController {
   /**
@@ -126,7 +127,9 @@ class EmergencyController {
       });
 
       if (!event) return res.status(404).json({ message: 'Event not found' });
-      if (event.session.agencyId !== agencyId) return res.status(403).json({ message: 'Access denied' });
+      if (!assertSameAgency(event.session?.agencyId, req.user?.agencyId)) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
 
       res.json(event);
     } catch (err) {
@@ -143,8 +146,7 @@ class EmergencyController {
     try {
       const { id } = req.params;
       const userId = req.user?.userId || req.user?.id || req.user?.sub;
-      const agencyId = req.user?.agencyId;
-      const isAppOwner = req.user?.role?.isAppOwner;
+      const agencyId = requireAgencyId(req.user);
 
       if (!userId) return res.status(403).json({ message: 'User scope required' });
 
@@ -160,7 +162,7 @@ class EmergencyController {
       });
       if (!receipt) return res.status(404).json({ message: 'Receipt not found' });
       const receiptAgencyId = receipt.event?.session?.agencyId;
-      if (!isAppOwner && receiptAgencyId && receiptAgencyId !== agencyId) {
+      if (!assertSameAgency(receiptAgencyId, agencyId, { allowOwner: true, role: req.user?.role })) {
         return res.status(403).json({ message: 'Access denied' });
       }
       if (receipt.recipientId !== userId) {

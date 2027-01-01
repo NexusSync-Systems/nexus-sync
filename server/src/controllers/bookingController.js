@@ -1,12 +1,13 @@
 const prisma = require('../services/db');
 const { normalizePhoneNumber } = require('../utils/phoneNumber');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 // GET /api/bookings?profileId=xxx
 exports.getBookings = async (req, res) => {
   try {
     const { profileId } = req.query;
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     
     const roleName = (typeof userRole === 'string' ? userRole : userRole?.name) || '';
     const internalRole = roleName.toUpperCase();
@@ -82,7 +83,7 @@ exports.createBooking = async (req, res) => {
   try {
     const { profileId, title, startTime, endTime, locationType, clientPhone, clientName, price } = req.body;
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     
     const roleName = (typeof userRole === 'string' ? userRole : userRole?.name) || '';
     const internalRole = roleName.toUpperCase();
@@ -100,7 +101,7 @@ exports.createBooking = async (req, res) => {
     }
 
     const profile = await prisma.profile.findUnique({ where: { id: profileId } });
-    if (!profile || profile.agencyId !== agencyId) {
+    if (!profile || !assertSameAgency(profile.agencyId, agencyId)) {
       return res.status(403).json({ message: 'Access denied to profile or profile does not exist.' });
     }
 
@@ -165,7 +166,7 @@ exports.updateBooking = async (req, res) => {
   try {
     const { id } = req.params;
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     
     const roleName = (typeof userRole === 'string' ? userRole : userRole?.name) || '';
     const internalRole = roleName.toUpperCase();
@@ -179,7 +180,7 @@ exports.updateBooking = async (req, res) => {
     }
 
     const existing = await prisma.booking.findUnique({ where: { id: String(id) } });
-    if (!existing || existing.agencyId !== String(agencyId)) {
+    if (!existing || !assertSameAgency(existing.agencyId, agencyId)) {
       return res.status(404).json({ message: 'Booking not found or access denied.' });
     }
 
@@ -208,7 +209,7 @@ exports.deleteBooking = async (req, res) => {
   try {
     const { id } = req.params;
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     
     const roleName = (typeof userRole === 'string' ? userRole : userRole?.name) || '';
     const internalRole = roleName.toUpperCase();
@@ -222,7 +223,7 @@ exports.deleteBooking = async (req, res) => {
     }
 
     const existing = await prisma.booking.findUnique({ where: { id: String(id) } });
-    if (!existing || existing.agencyId !== String(agencyId)) {
+    if (!existing || !assertSameAgency(existing.agencyId, agencyId)) {
       return res.status(404).json({ message: 'Booking not found or access denied.' });
     }
     

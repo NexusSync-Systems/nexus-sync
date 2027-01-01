@@ -1,11 +1,14 @@
 const prisma = require('../services/db');
 const { povoleneProfily, smiNaProfil } = require('../utils/rozsahProfilu');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 exports.getChats = async (req, res) => {
   try {
-    const { role, agencyId } = req.user;
+    const { role } = req.user;
     const isAppOwner = role?.isAppOwner;
     if (isAppOwner) return res.status(403).json({ message: 'App Owner cannot access messages' });
+    const agencyId = requireAgencyId(req.user);
+    if (!agencyId) return res.status(403).json({ message: 'Access denied' });
     // Operátorka vidí jen chaty svých přiřazených modelek; manažerce
     // se `povoleneProfily` vrátí null a seznam se nezužuje.
     const povolene = await povoleneProfily(req.user);
@@ -35,13 +38,15 @@ exports.getChats = async (req, res) => {
 exports.getProfileChats = async (req, res) => {
   try {
     const { profileId } = req.params;
-    const { role, agencyId } = req.user;
+    const { role } = req.user;
     const isAppOwner = role?.isAppOwner;
     if (isAppOwner) return res.status(403).json({ message: 'App Owner cannot access messages' });
+    const agencyId = requireAgencyId(req.user);
+    if (!agencyId) return res.status(403).json({ message: 'Access denied' });
 
     // Verify the profile belongs to the user's agency
     const profile = await prisma.profile.findUnique({ where: { id: profileId }, select: { agencyId: true } });
-    if (!profile || profile.agencyId !== agencyId) {
+    if (!profile || !assertSameAgency(profile.agencyId, agencyId)) {
       return res.status(403).json({ message: 'Access denied: profile does not belong to your agency' });
     }
 
@@ -72,7 +77,8 @@ exports.getProfileChats = async (req, res) => {
 exports.syncChatHistory = async (req, res) => {
   try {
     const { chatId } = req.params;
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
+    if (!agencyId) return res.status(403).json({ message: 'Access denied' });
     
     const chat = await prisma.chat.findUnique({ 
       where: { id: chatId },
@@ -80,7 +86,7 @@ exports.syncChatHistory = async (req, res) => {
     });
 
     if (!chat) return res.status(404).json({ message: 'Chat not found' });
-    if (chat.agencyId !== agencyId) return res.status(403).json({ message: 'Access denied' });
+    if (!assertSameAgency(chat.agencyId, agencyId)) return res.status(403).json({ message: 'Access denied' });
     if (!(await smiNaProfil(req.user, chat.profileId))) {
       return res.status(403).json({ message: 'Access denied: profile not assigned to you' });
     }

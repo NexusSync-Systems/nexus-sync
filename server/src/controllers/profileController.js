@@ -5,6 +5,7 @@ const { encrypt, decrypt } = require('../utils/encryption');
 const { getIO } = require('../services/socket');
 const { isAppOwnerRole, isManagerRole, isModelRole } = require('../utils/authz');
 const { povoleneProfily } = require('../utils/rozsahProfilu');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 const { normalizePhoneNumber } = require('../utils/phoneNumber');
 
 function parseData(raw) {
@@ -64,7 +65,7 @@ const logger = require('../services/logger');
 const getScopedProfile = async (profileId, req) => {
   const profile = await prisma.profile.findUnique({ where: { id: String(profileId) } });
   if (!profile) return null;
-  if (!isAppOwnerRole(req.user?.role) && profile.agencyId !== String(req.user?.agencyId)) {
+  if (!assertSameAgency(profile.agencyId, req.user?.agencyId, { allowOwner: true, role: req.user?.role })) {
     return null;
   }
   return profile;
@@ -157,7 +158,9 @@ exports.patchProfile = async (req, res) => {
     const { name, phone, phoneNumber, quickReplies, bio, description, gallery, commission, sampleMessages, data } = req.body;
     const { agencyId } = req.user;
     const existing = await prisma.profile.findUnique({ where: { id } });
-    if (!existing || (existing.agencyId !== agencyId && !req.user.role?.isAppOwner)) return res.status(404).json({ message: 'Not found' });
+    if (!existing || !assertSameAgency(existing.agencyId, agencyId, { allowOwner: true, role: req.user?.role })) {
+      return res.status(404).json({ message: 'Not found' });
+    }
     const currentData = parseData(existing.data);
     const newData = { ...currentData, ...(data && typeof data === 'object' ? data : {}), ...(quickReplies !== undefined && { quickReplies }) };
     const resolvedPhoneNumber = phoneNumber !== undefined ? phoneNumber : phone;
@@ -326,9 +329,15 @@ exports.assignUsersToProfile = async (req, res) => {
 
 exports.createProfile = async (req, res) => {
   try {
-    const { role, agencyId } = req.user;
+    const { role } = req.user;
+    const isOwner = isAppOwnerRole(role);
     const { name, phoneNumber, targetAgencyId } = req.body;
-    const resolvedAgencyId = (role?.isAppOwner && targetAgencyId) ? targetAgencyId : agencyId;
+    const resolvedAgencyId = isOwner
+      ? requireAgencyId({ agencyId: targetAgencyId || req.user?.agencyId })
+      : requireAgencyId(req.user);
+    if (!resolvedAgencyId) {
+      return res.status(isOwner ? 400 : 403).json({ message: 'Agency context required' });
+    }
     const normalizedPhoneNumber = normalizeProfilePhoneNumber(phoneNumber);
     const profile = await prisma.profile.create({ data: { name, phoneNumber: normalizedPhoneNumber === undefined ? null : normalizedPhoneNumber, agencyId: resolvedAgencyId, status: 'offline', data: JSON.stringify({ quickReplies: [] }) }, include: { assignees: { select: { id: true, name: true } } } });
     res.status(201).json({ ...profile, data: { quickReplies: [] }, quickReplies: [] });
@@ -407,7 +416,7 @@ exports.getCredentials = async (req, res) => {
     if (!isManager) return res.status(403).json({ message: 'Forbidden' });
 
     const profile = await prisma.profile.findUnique({ where: { id } });
-    if (!profile || (profile.agencyId !== String(agencyId) && !isAppOwner)) {
+    if (!profile || !assertSameAgency(profile.agencyId, agencyId, { allowOwner: true, role: isAppOwner ? { isAppOwner: true } : role })) {
       return res.status(404).json({ message: 'Profile not found' });
     }
 

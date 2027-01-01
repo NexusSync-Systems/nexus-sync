@@ -1,5 +1,6 @@
 const prisma = require('../services/db');
 const { isManagerRole } = require('./authz');
+const { requireAgencyId } = require('./tenantScope');
 
 /**
  * Kdo smí na kterou modelku.
@@ -21,6 +22,10 @@ const { isManagerRole } = require('./authz');
 /** `null` = bez omezení (manažerka a výš), jinak seznam povolených profileId. */
 const povoleneProfily = async (user) => {
   if (isManagerRole(user?.role)) return null;
+  const agencyId = requireAgencyId(user);
+  const userId = user?.userId ? String(user.userId).trim() : '';
+  if (!agencyId || !userId) return [];
+
   // Dvě cesty k profilu, obě legitimní:
   //   - VLASTNICTVÍ  — modelka ke svému vlastnímu profilu
   //   - PŘIŘAZENÍ    — operátorka k profilu, který obsluhuje
@@ -29,10 +34,10 @@ const povoleneProfily = async (user) => {
   // rozsahu neviděla ani své vlastní zprávy.
   const profily = await prisma.profile.findMany({
     where: {
-      agencyId: String(user?.agencyId),
+      agencyId,
       OR: [
-        { ownerId: String(user?.userId) },
-        { assignees: { some: { id: String(user?.userId) } } }
+        { ownerId: userId },
+        { assignees: { some: { id: userId } } }
       ]
     },
     select: { id: true }

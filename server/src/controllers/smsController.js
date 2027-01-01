@@ -1,6 +1,7 @@
 const { getIO } = require('../services/socket');
 const prisma = require('../services/db');
 const { JEN_RELAY } = require('../utils/deviceVariants');
+const { requireAgencyId } = require('../utils/tenantScope');
 
 // `incomingSms` a route POST /api/sms/incoming jsou odstraněné.
 //
@@ -45,7 +46,11 @@ const { JEN_RELAY } = require('../utils/deviceVariants');
 exports.sendSms = async (req, res) => {
   try {
     const { to, text, installationId } = req.body;
-    const agencyId = req.user.agencyId;
+    const agencyId = requireAgencyId(req.user);
+
+    if (!agencyId) {
+      return res.status(403).json({ error: 'Agency context required' });
+    }
 
     if (!to || !text) {
       return res.status(400).json({ error: 'Missing to or text' });
@@ -57,7 +62,7 @@ exports.sendSms = async (req, res) => {
     // `...JEN_RELAY`: odeslat SMS umí jedině relay telefon se SIM kartou.
     // Plná aplikace modelky je od #188 taky spárované zařízení téhož
     // profilu, a bez tohoto filtru by se dostala do výběru jako kandidát.
-    const kde = { agencyId: String(agencyId), ...JEN_RELAY, active: true };
+    const kde = { agencyId, ...JEN_RELAY, active: true };
     if (installationId) kde.installationId = String(installationId);
 
     const zarizeni = await prisma.deviceBinding.findMany({

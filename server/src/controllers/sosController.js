@@ -4,6 +4,7 @@ const logger = require('../services/logger');
 const { getIO } = require('../services/socket');
 const { sendAlert } = require('../services/alertService');
 const { sendSafetyPush } = require('../services/pushService');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 /**
  * SOS Controller — Emergency alerts, check-in timers, fake calls
@@ -15,8 +16,12 @@ class SOSController {
     async triggerSOS(req, res) {
         try {
             const { type = 'manual', lat, lng, accuracy, profileId } = req.body;
-            const { userId, agencyId } = req.user;
+            const { userId } = req.user;
+            const agencyId = requireAgencyId(req.user);
             const isAppOwner = req.user.role?.isAppOwner;
+            if (!isAppOwner && !agencyId) {
+                return res.status(403).json({ message: 'Agency context required' });
+            }
 
             // `profileId` chodí z requestu, takže se musí ověřit proti agentuře
             // volajícího — jinak šlo jméno cizího profilu protlačit do poplachu
@@ -32,7 +37,7 @@ class SOSController {
                     where: { id: String(profileId) },
                     select: { id: true, name: true, agencyId: true }
                 });
-                if (kandidat && (isAppOwner || kandidat.agencyId === agencyId)) {
+                if (kandidat && assertSameAgency(kandidat.agencyId, agencyId, { allowOwner: true, role: req.user.role })) {
                     profile = kandidat;
                 } else {
                     logger.warn(`SOS: ignoring profileId ${profileId} — not in agency ${agencyId}`);
@@ -101,11 +106,10 @@ class SOSController {
         try {
             const { id } = req.params;
             const { userId, agencyId } = req.user;
-            const isAppOwner = req.user.role?.isAppOwner;
 
             const alert = await prisma.sOSAlert.findUnique({ where: { id } });
             if (!alert) return res.status(404).json({ message: 'SOS alert not found' });
-            if (!isAppOwner && alert.agencyId !== agencyId) {
+            if (!assertSameAgency(alert.agencyId, agencyId, { allowOwner: true, role: req.user.role })) {
                 return res.status(403).json({ message: 'Access denied' });
             }
 
@@ -138,11 +142,10 @@ class SOSController {
         try {
             const { id } = req.params;
             const { userId, agencyId } = req.user;
-            const isAppOwner = req.user.role?.isAppOwner;
 
             const alert = await prisma.sOSAlert.findUnique({ where: { id } });
             if (!alert) return res.status(404).json({ message: 'SOS alert not found' });
-            if (!isAppOwner && alert.agencyId !== agencyId) {
+            if (!assertSameAgency(alert.agencyId, agencyId, { allowOwner: true, role: req.user.role })) {
                 return res.status(403).json({ message: 'Access denied' });
             }
 
@@ -172,6 +175,9 @@ class SOSController {
         try {
             const { agencyId } = req.user;
             const isAppOwner = req.user.role?.isAppOwner;
+            if (!isAppOwner && !agencyId) {
+                return res.status(403).json({ message: 'Agency context required' });
+            }
 
             const alerts = await prisma.sOSAlert.findMany({
                 where: {
@@ -200,7 +206,7 @@ class SOSController {
 
             const alert = await prisma.sOSAlert.findUnique({ where: { id } });
             if (!alert) return res.status(404).json({ message: 'SOS alert not found' });
-            if (alert.agencyId !== agencyId && !req.user.role?.isAppOwner) {
+            if (!assertSameAgency(alert.agencyId, agencyId, { allowOwner: true, role: req.user.role })) {
                 return res.status(403).json({ message: 'Access denied' });
             }
 
@@ -250,7 +256,7 @@ class SOSController {
                 select: { agencyId: true, name: true }
             });
             if (!target) return res.status(404).json({ message: 'Target user not found' });
-            if (!req.user.role?.isAppOwner && target.agencyId !== agencyId) {
+            if (!assertSameAgency(target.agencyId, agencyId, { allowOwner: true, role: req.user.role })) {
                 return res.status(403).json({ message: 'Access denied' });
             }
 
@@ -295,6 +301,9 @@ class SOSController {
         try {
             const { agencyId } = req.user;
             const isAppOwner = req.user.role?.isAppOwner;
+            if (!isAppOwner && !agencyId) {
+                return res.status(403).json({ message: 'Agency context required' });
+            }
             const { page = 1, limit = 20 } = req.query;
             const skip = (Number(page) - 1) * Number(limit);
 

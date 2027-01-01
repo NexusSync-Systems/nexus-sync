@@ -1,13 +1,14 @@
 const prisma = require('../services/db');
 const logger = require('../services/logger');
 const { getPhoneLookupValues, normalizePhoneNumber } = require('../utils/phoneNumber');
+const { requireAgencyId } = require('../utils/tenantScope');
 
 /**
  * Client Controller (CRM)
  */
 exports.getClients = async (req, res) => {
   try {
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
     if (!agencyId) return res.status(400).json({ message: 'Agency ID required' });
 
     const clients = await prisma.client.findMany({
@@ -30,7 +31,8 @@ exports.getClients = async (req, res) => {
 exports.getClientByPhone = async (req, res) => {
   try {
     const { phone } = req.params;
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
+    if (!agencyId) return res.status(403).json({ message: 'Agency context required' });
     const phoneVariants = getPhoneLookupValues(phone);
 
     const client = await prisma.client.findFirst({
@@ -61,7 +63,7 @@ exports.getClientByPhone = async (req, res) => {
 exports.updateClient = async (req, res) => {
   try {
     const { id } = req.params;
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
     const { name, tags, preferences } = req.body;
     if (!agencyId) return res.status(400).json({ message: 'Agency ID required' });
 
@@ -90,7 +92,8 @@ exports.updateClient = async (req, res) => {
 
 exports.getClientStats = async (req, res) => {
   try {
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
+    if (!agencyId) return res.status(403).json({ message: 'Agency context required' });
     
     const [totalClients, vipClients, totalRevenue] = await Promise.all([
       prisma.client.count({ where: { agencyId } }),

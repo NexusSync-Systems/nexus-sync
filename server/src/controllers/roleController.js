@@ -1,4 +1,5 @@
 const { isManagerRole } = require('../utils/authz');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 const prisma = require('../services/db');
 const logger = require('../services/logger');
 // logAction se requiruje lazy uvnitř handlerů — auditController ↔ roleController
@@ -47,11 +48,13 @@ exports.getRoles = async (req, res) => {
 
         // Build where clause
         let where;
+        const normalizedUserAgencyId = requireAgencyId({ agencyId: userAgencyId });
+        const normalizedQueryAgencyId = requireAgencyId({ agencyId });
         if (!userRole?.isAppOwner) {
-            if (!userAgencyId) return res.status(403).json({ message: 'No agency' });
-            where = { agencyId: String(userAgencyId) };
-        } else if (agencyId) {
-            where = { agencyId: String(agencyId) };
+            if (!normalizedUserAgencyId) return res.status(403).json({ message: 'No agency' });
+            where = { agencyId: normalizedUserAgencyId };
+        } else if (normalizedQueryAgencyId) {
+            where = { agencyId: normalizedQueryAgencyId };
         } else {
             // Global view: fetch agencyId null AND empty string to catch all global-scoped roles
             where = { OR: [{ agencyId: null }, { agencyId: '' }] };
@@ -108,7 +111,7 @@ exports.updateRolePermissions = async (req, res) => {
 
         if (!userRole.isAppOwner) {
             // Agency managers can only modify roles belonging to their agency, and never global templates
-            if (!existingRole.agencyId || existingRole.agencyId !== req.user.agencyId) {
+            if (!assertSameAgency(existingRole.agencyId, requireAgencyId(req.user))) {
                 return res.status(403).json({ message: 'Can only modify roles for your own agency' });
             }
             // Prevent privilege escalation: only the app owner may grant admin-merge

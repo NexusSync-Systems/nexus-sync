@@ -6,6 +6,7 @@ const logger = require('../services/logger');
 const { secureCompare, deriveRelaySecret } = require('../utils/security');
 const { getPhoneLookupValues, normalizePhoneNumber } = require('../utils/phoneNumber');
 const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 const { normalizujVariantu } = require('../utils/deviceVariants');
 
 const RELAY_SMS_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
@@ -120,7 +121,7 @@ exports.verifyDeviceBinding = async (req, res) => {
   try {
     const userId = String(req.user?.userId || req.user?.id || '');
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     
     const roleName = (typeof userRole === 'string' ? userRole : userRole?.name) || '';
     const internalRole = roleName.toUpperCase();
@@ -187,8 +188,7 @@ exports.verifyDeviceBinding = async (req, res) => {
       select: { agencyId: true }
     });
     if (currentBinding && currentBinding.agencyId
-        && String(currentBinding.agencyId) !== String(agencyId)
-        && req.user?.role?.isAppOwner !== true) {
+        && !assertSameAgency(currentBinding.agencyId, agencyId, { allowOwner: true, role: userRole })) {
       return res.status(403).json({ ok: false, message: 'Device already bound to another agency' });
     }
 
@@ -275,7 +275,9 @@ exports.getDeviceBindings = async (req, res) => {
     const isAgencyLevel = ['APP OWNER', 'AGENCY ADMIN', 'MANAGER', 'SENIOR OPERATOR'].includes(internalRole);
     
     const bindings = await prisma.deviceBinding.findMany({
-      where: isAgencyLevel ? { agencyId: String(agencyId) } : { userId: String(userId) },
+      where: isAgencyLevel
+        ? (isAppOwnerRole(userRole) ? {} : (agencyId ? { agencyId: String(agencyId) } : { agencyId: '__missing__' }))
+        : { userId: String(userId) },
       include: { profile: { select: { name: true } } },
       orderBy: { lastSeenAt: 'desc' }
     });
@@ -290,7 +292,7 @@ exports.revokeDeviceBinding = async (req, res) => {
   try {
     const userId = String(req.user?.userId || req.user?.id || '');
     const userRole = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     const { installationId } = req.body;
 
     const isOwner = isAppOwnerRole(userRole);
@@ -299,7 +301,7 @@ exports.revokeDeviceBinding = async (req, res) => {
     const binding = await prisma.deviceBinding.findUnique({ where: { installationId } });
     if (!binding) return res.status(404).json({ ok: false, message: 'Binding not found' });
     
-    if (isAgencyLevel && !isOwner && String(binding.agencyId) !== String(agencyId)) {
+    if (isAgencyLevel && !assertSameAgency(binding.agencyId, agencyId, { allowOwner: true, role: userRole })) {
       return res.status(403).json({ ok: false, message: 'Unauthorized' });
     }
 
@@ -549,8 +551,9 @@ exports.getLogs = async (req, res) => {
       return res.json({ ok: true, logs: [] });
     }
 
-    // Security check: ensure user belongs to same agency
-    if (agencyId && String(binding.agencyId) !== String(agencyId)) {
+    // Security check: fail-closed — non-owner must have a matching agencyId
+    const isOwner = isAppOwnerRole(req.user?.role);
+    if (!isOwner && (!agencyId || String(binding.agencyId) !== String(agencyId))) {
       return res.status(403).json({ ok: false, message: 'Forbidden' });
     }
 

@@ -16,13 +16,14 @@ module.exports = async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid token type' });
     }
 
-    // Jediný DB lookup: čerstvá role (autorita) + tokenVersion (revokace relay tokenů).
-    // #7: NIKDY nedůvěřujeme roli zapečené v JWT — zastará, jakmile admin uživateli
-    // roli změní (degradace/povýšení). Autoritou je vždy aktuální role z DB.
+    // Jediný DB lookup: čerstvá role + agencyId (autorita) + tokenVersion (revokace relay tokenů).
+    // #7: NIKDY nedůvěřujeme roli ani agencyId zapečeným v JWT — zastarají, jakmile admin
+    // uživateli roli nebo agenturu změní (přeřazení/odpojení). Autoritou je vždy aktuální stav z DB.
     const dbUser = await prisma.user.findUnique({
       where: { id: decoded.userId },
       select: {
         tokenVersion: true,
+        agencyId: true,
         role: { select: { name: true, isManager: true, isAppOwner: true } }
       }
     });
@@ -34,11 +35,14 @@ module.exports = async (req, res, next) => {
       }
     }
 
-    // Čerstvá role z DB přepíše zastaralý snapshot v tokenu. Když uživatel v DB není
-    // (smazaný účet), roli nepřepisujeme — access token je krátkodobý a refresh
+    // Čerstvá role a agencyId z DB přepíší zastaralý snapshot v tokenu. Když uživatel v DB není
+    // (smazaný účet), hodnoty nepřepisujeme — access token je krátkodobý a refresh
     // takovému účtu stejně selže; instant revokace smazaného účtu řeší tokenVersion.
     if (dbUser?.role) {
       decoded.role = dbUser.role;
+    }
+    if (dbUser && Object.prototype.hasOwnProperty.call(dbUser, 'agencyId')) {
+      decoded.agencyId = dbUser.agencyId;
     }
 
     req.user = decoded;

@@ -38,15 +38,37 @@ const authMiddleware = async (req, res, next) => {
 
 // Agency isolation middleware
 const agencyMiddleware = (req, res, next) => {
-  const agencyId = req.query.agencyId || req.user.data().agencyId;
-  
-  // Verify user belongs to agency
-  if (req.user.data().agencyId !== agencyId && req.user.data().role !== 'SUPER_ADMIN') {
+  const userData = req.user && typeof req.user.data === 'function' ? req.user.data() : null;
+  if (!userData) {
+    return res.status(401).json({ error: 'User profile not found' });
+  }
+
+  const isSuperAdmin = userData.role === 'SUPER_ADMIN';
+  const userAgencyId = userData.agencyId || null;
+  const requestedAgencyId = req.query.agencyId || req.body?.agencyId || null;
+
+  if (!isSuperAdmin && !userAgencyId) {
+    return res.status(403).json({ error: 'Agency context required' });
+  }
+
+  if (requestedAgencyId && requestedAgencyId !== userAgencyId && !isSuperAdmin) {
     return res.status(403).json({ error: 'Forbidden' });
   }
-  
+
+  const agencyId = isSuperAdmin ? (requestedAgencyId || userAgencyId) : userAgencyId;
+  if (!agencyId && !isSuperAdmin) {
+    return res.status(403).json({ error: 'Agency context required' });
+  }
+
   req.agencyId = agencyId;
+  req.isSuperAdmin = isSuperAdmin;
   next();
+};
+
+const hasAgencyAccess = (docData, req) => {
+  if (req.isSuperAdmin) return true;
+  if (!docData || !docData.agencyId || !req.agencyId) return false;
+  return docData.agencyId === req.agencyId;
 };
 
 app.use(authMiddleware);
@@ -60,6 +82,15 @@ app.use(agencyMiddleware);
 app.post('/api/messages', async (req, res) => {
   try {
     const { channel, conversationId, from, to, content, metadata } = req.body;
+    if (!req.agencyId) {
+      return res.status(400).json({ error: 'Agency context required' });
+    }
+    if (conversationId) {
+      const convDoc = await db.collection('conversations').doc(conversationId).get();
+      if (!convDoc.exists || !hasAgencyAccess(convDoc.data(), req)) {
+        return res.status(403).json({ error: 'Conversation does not belong to your agency' });
+      }
+    }
     
     const message = {
       channel,
@@ -87,6 +118,7 @@ app.get('/api/messages/:id', async (req, res) => {
   try {
     const doc = await db.collection('messages').doc(req.params.id).get();
     if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
     
     res.json({ id: doc.id, ...doc.data() });
   } catch (error) {
@@ -121,7 +153,12 @@ app.get('/api/conversations/:id/messages', async (req, res) => {
 // Mark message as read
 app.patch('/api/messages/:id/read', async (req, res) => {
   try {
-    await db.collection('messages').doc(req.params.id).update({
+    const docRef = db.collection('messages').doc(req.params.id);
+    const doc = await docRef.get();
+    if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
+
+    await docRef.update({
       read: true,
       readAt: new Date()
     });
@@ -166,6 +203,9 @@ app.get('/api/messages/search', async (req, res) => {
 app.post('/api/conversations', async (req, res) => {
   try {
     const { participants, metadata } = req.body;
+    if (!req.agencyId) {
+      return res.status(400).json({ error: 'Agency context required' });
+    }
     
     const conversation = {
       participants,
@@ -188,6 +228,7 @@ app.get('/api/conversations/:id', async (req, res) => {
   try {
     const doc = await db.collection('conversations').doc(req.params.id).get();
     if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
     
     res.json({ id: doc.id, ...doc.data() });
   } catch (error) {
@@ -222,10 +263,19 @@ app.get('/api/conversations', async (req, res) => {
 // Update conversation
 app.patch('/api/conversations/:id', async (req, res) => {
   try {
-    await db.collection('conversations').doc(req.params.id).update({
-      ...req.body,
-      updatedAt: new Date()
-    });
+    const docRef = db.collection('conversations').doc(req.params.id);
+    const doc = await docRef.get();
+    if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
+
+    // Allowlist updatable fields to prevent mass assignment (never allow overwriting agencyId)
+    const { status, metadata, participants } = req.body || {};
+    const updates = { updatedAt: new Date() };
+    if (status !== undefined) updates.status = status;
+    if (metadata !== undefined) updates.metadata = metadata;
+    if (participants !== undefined) updates.participants = participants;
+
+    await docRef.update(updates);
     
     res.json({ success: true });
   } catch (error) {
@@ -236,9 +286,14 @@ app.patch('/api/conversations/:id', async (req, res) => {
 // Close conversation
 app.post('/api/conversations/:id/close', async (req, res) => {
   try {
+    const docRef = db.collection('conversations').doc(req.params.id);
+    const doc = await docRef.get();
+    if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
+
     const { reason } = req.body;
     
-    await db.collection('conversations').doc(req.params.id).update({
+    await docRef.update({
       status: 'closed',
       closedAt: new Date(),
       closureReason: reason || ''
@@ -254,8 +309,18 @@ app.post('/api/conversations/:id/close', async (req, res) => {
 app.post('/api/conversations/:id/assign', async (req, res) => {
   try {
     const { operatorId } = req.body;
+    const docRef = db.collection('conversations').doc(req.params.id);
+    const doc = await docRef.get();
+    if (!doc.exists) return res.status(404).json({ error: 'Not found' });
+    if (!hasAgencyAccess(doc.data(), req)) return res.status(403).json({ error: 'Forbidden' });
+
+    if (!operatorId) return res.status(400).json({ error: 'operatorId required' });
+    const operatorDoc = await db.collection('users').doc(operatorId).get();
+    if (!operatorDoc.exists || operatorDoc.data().agencyId !== doc.data().agencyId) {
+      return res.status(403).json({ error: 'Operator does not belong to this agency' });
+    }
     
-    await db.collection('conversations').doc(req.params.id).update({
+    await docRef.update({
       assignedOperator: operatorId,
       status: 'active',
       assignedAt: new Date()
@@ -275,6 +340,9 @@ app.post('/api/conversations/:id/assign', async (req, res) => {
 app.post('/api/analytics/events', async (req, res) => {
   try {
     const { type, operatorId, talentId, metadata } = req.body;
+    if (!req.agencyId) {
+      return res.status(400).json({ error: 'Agency context required' });
+    }
     
     const event = {
       type,
@@ -357,6 +425,9 @@ app.get('/api/analytics/talents/:id/kpis', async (req, res) => {
 // Get agency analytics
 app.get('/api/analytics/agencies/:id', async (req, res) => {
   try {
+    if (!req.isSuperAdmin && req.params.id !== req.agencyId) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     const { startDate, endDate } = req.query;
     
     const snapshot = await db.collection('events')
@@ -384,6 +455,9 @@ app.get('/api/analytics/agencies/:id', async (req, res) => {
 // Get real-time dashboard
 app.get('/api/analytics/agencies/:id/realtime', async (req, res) => {
   try {
+    if (!req.isSuperAdmin && req.params.id !== req.agencyId) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
     
     const snapshot = await db.collection('events')

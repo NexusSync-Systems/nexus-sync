@@ -4,15 +4,15 @@ const logger = require('../services/logger');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { isEffectiveAdmin } = require('./roleController');
+const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
+const { requireAgencyId } = require('../utils/tenantScope');
 
 exports.getUsers = async (req, res) => {
   try {
-    const { agencyId, role, userId } = req.user;
-    const { normalizeRole } = require('../utils/roleUtils');
-    const roleNameClean = normalizeRole(role?.name || role);
-    const isAppOwner = !!role?.isAppOwner || ['app_owner', 'owner'].includes(roleNameClean);
-    const isManager = !!role?.isManager || isAppOwner || 
-                     ['senior_operator', 'manager', 'agency_admin', 'senior_manager'].includes(roleNameClean);
+    const { role, userId } = req.user;
+    const isAppOwner = isAppOwnerRole(role);
+    const isManager = isManagerRole(role);
+    const agencyId = requireAgencyId(req.user);
 
     logger.info(`[Agency] Fetching Users for: ${userId}, Agency: ${agencyId}, Role: ${role?.name}, IsManager: ${isManager}`);
 
@@ -20,9 +20,12 @@ exports.getUsers = async (req, res) => {
       logger.warn(`[Agency] Access denied for user ${userId} with role ${role?.name}`);
       return res.status(403).json({ message: `Access denied: ${role?.name || 'User'} is not a manager role` });
     }
+    if (!isAppOwner && !agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
+    }
 
     const users = await prisma.user.findMany({
-      where: isAppOwner ? {} : { agencyId: String(agencyId) },
+      where: isAppOwner ? {} : { agencyId },
       select: { 
         id: true, 
         email: true, 
@@ -52,20 +55,21 @@ exports.getUsers = async (req, res) => {
 
 exports.getStats = async (req, res) => {
   try {
-    const { agencyId, role, userId } = req.user;
-    const { normalizeRole } = require('../utils/roleUtils');
-    const roleNameClean = normalizeRole(role?.name || role);
-    const isAppOwner = !!role?.isAppOwner || ['app_owner', 'owner'].includes(roleNameClean);
-    const isManager = !!role?.isManager || isAppOwner || 
-                     ['senior_operator', 'manager', 'agency_admin', 'senior_manager'].includes(roleNameClean);
+    const { role, userId } = req.user;
+    const isAppOwner = isAppOwnerRole(role);
+    const isManager = isManagerRole(role);
+    const agencyId = requireAgencyId(req.user);
 
     logger.info(`[Agency] Fetching Stats for: ${userId}, Agency: ${agencyId}, Role: ${role?.name}`);
 
     if (!isManager) {
       return res.status(403).json({ message: 'Denied' });
     }
+    if (!isAppOwner && !agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
+    }
 
-    const agencyFilter = isAppOwner ? {} : { agencyId: String(agencyId) };
+    const agencyFilter = isAppOwner ? {} : { agencyId };
 
     // totalBookings se dřív počítalo z safetySession. Jenže plánovaná relace
     // vzniká JEN u výjezdů (`ensurePlannedSafetySession` v bookingController
@@ -74,9 +78,9 @@ exports.getStats = async (req, res) => {
     // převážně incall, ukazovala skoro nulu — číslo bylo prostě špatně pod
     // svým vlastním popiskem.
     const [totalMessages, totalBookings, totalCalls] = await Promise.all([
-      prisma.message.count({ where: isAppOwner ? {} : { chat: { agencyId: String(agencyId) } } }),
+      prisma.message.count({ where: isAppOwner ? {} : { chat: { agencyId } } }),
       prisma.booking.count({ where: agencyFilter }),
-      prisma.callLog.count({ where: isAppOwner ? {} : { profile: { agencyId: String(agencyId) } } })
+      prisma.callLog.count({ where: isAppOwner ? {} : { profile: { agencyId } } })
     ]);
 
     res.json({
@@ -95,12 +99,16 @@ exports.getStats = async (req, res) => {
 
 exports.updateSettings = async (req, res) => {
     try {
-        const { role, agencyId: userAgencyId } = req.user;
+        const { role } = req.user;
+        const userAgencyId = requireAgencyId(req.user);
         const { safetyAlertMode, agencyId: bodyAgencyId, name, email, region, defaultGraceMinutes, currency, timezone, aiInstructions } = req.body;
-        const isAppOwner = role?.isAppOwner;
+        const isAppOwner = isAppOwnerRole(role);
         const effectiveAdmin = await isEffectiveAdmin(role, userAgencyId);
         if (!isAppOwner && !effectiveAdmin) return res.status(403).json({ message: 'Forbidden' });
-        const agencyId = isAppOwner ? bodyAgencyId : userAgencyId;
+        const agencyId = isAppOwner ? requireAgencyId({ agencyId: bodyAgencyId }) : userAgencyId;
+        if (!agencyId) {
+          return res.status(isAppOwner ? 400 : 403).json({ message: 'Agency ID is required' });
+        }
         const agency = await prisma.agency.update({ where: { id: agencyId }, data: { ...(safetyAlertMode && { safetyAlertMode }), ...(name && { name }), ...(email && { email }), ...(region && { region }), ...(defaultGraceMinutes && { defaultGraceMinutes }), ...(currency && { currency }), ...(timezone && { timezone }), ...(aiInstructions && { aiInstructions }) } });
         res.json(agency);
     } catch (error) {
@@ -110,9 +118,14 @@ exports.updateSettings = async (req, res) => {
 
 exports.getSettings = async (req, res) => {
   try {
-    const { role, agencyId: userAgencyId } = req.user;
-    const isAppOwner = role?.isAppOwner;
-    const agencyId = isAppOwner ? req.query.agencyId : userAgencyId;
+    const { role } = req.user;
+    const isAppOwner = isAppOwnerRole(role);
+    const agencyId = isAppOwner
+      ? requireAgencyId({ agencyId: req.query.agencyId })
+      : requireAgencyId(req.user);
+    if (!agencyId) {
+      return res.status(isAppOwner ? 400 : 403).json({ message: 'Agency ID is required' });
+    }
     const agency = await prisma.agency.findUnique({ where: { id: agencyId }, select: { id: true, name: true, tier: true, plan: true, safetyAlertMode: true, inviteCode: true, referralCode: true, aiInstructions: true, email: true, region: true } });
     res.json(agency || {});
   } catch (error) {
@@ -122,9 +135,7 @@ exports.getSettings = async (req, res) => {
 
 exports.getAgencies = async (req, res) => {
   try {
-    const { role } = req.user;
-    const isOwner = role?.isAppOwner || String(role?.name || '').toUpperCase() === 'APP OWNER';
-    if (!isOwner) return res.status(403).json({ message: 'Access denied' });
+    if (!isAppOwnerRole(req.user?.role)) return res.status(403).json({ message: 'Access denied' });
     const agencies = await prisma.agency.findMany({ include: { users: { where: { role: { isManager: true } }, take: 1, select: { name: true, email: true } }, _count: { select: { users: true, profiles: true } } } });
     res.json(agencies.map(a => ({ id: a.id, name: a.name, region: a.region, status: 'active', managerName: a.users[0]?.name || 'N/A', usersCount: a._count.users, profilesCount: a._count.profiles })));
   } catch (error) {
@@ -134,8 +145,7 @@ exports.getAgencies = async (req, res) => {
 
 exports.getAgency = async (req, res) => {
   try {
-    const { role } = req.user;
-    if (!role?.isAppOwner && String(role?.name || '').toUpperCase() !== 'APP OWNER') return res.status(403).json({ message: 'Access denied' });
+    if (!isAppOwnerRole(req.user?.role)) return res.status(403).json({ message: 'Access denied' });
     const agency = await prisma.agency.findUnique({ where: { id: req.params.id }, include: { _count: { select: { users: true, profiles: true } } } });
     if (!agency) return res.status(404).json({ message: 'Not found' });
     res.json({ ...agency, usersCount: agency._count.users, profilesCount: agency._count.profiles });
@@ -146,8 +156,7 @@ exports.getAgency = async (req, res) => {
 
 exports.createAgency = async (req, res) => {
   try {
-    const { role } = req.user;
-    if (!role?.isAppOwner && String(role?.name || '').toUpperCase() !== 'APP OWNER') return res.status(403).json({ message: 'Access denied' });
+    if (!isAppOwnerRole(req.user?.role)) return res.status(403).json({ message: 'Access denied' });
     const { name, region, tier } = req.body;
     const inviteCode = `NEXUS-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const agency = await prisma.agency.create({ data: { name, region, tier: tier || 'Professional', plan: tier || 'Professional', inviteCode } });
@@ -159,8 +168,7 @@ exports.createAgency = async (req, res) => {
 
 exports.deleteAgency = async (req, res) => {
   try {
-    const { role } = req.user;
-    if (!role?.isAppOwner && String(role?.name || '').toUpperCase() !== 'APP OWNER') return res.status(403).json({ message: 'Access denied' });
+    if (!isAppOwnerRole(req.user?.role)) return res.status(403).json({ message: 'Access denied' });
     await prisma.agency.delete({ where: { id: req.params.id } });
     res.json({ message: 'Deleted' });
   } catch (error) {
@@ -170,12 +178,13 @@ exports.deleteAgency = async (req, res) => {
 
 exports.addUser = async (req, res) => {
   try {
-    const { role, agencyId: userAgencyId } = req.user;
-    const isAppOwner = !!role?.isAppOwner;
+    const { role } = req.user;
+    const userAgencyId = requireAgencyId(req.user);
+    const isAppOwner = isAppOwnerRole(role);
     const effectiveAdmin = await isEffectiveAdmin(role, userAgencyId);
     if (!isAppOwner && !effectiveAdmin) return res.status(403).json({ message: 'Forbidden' });
     const { name, email, password, roleId, roleName: bodyRoleName, role: bodyRole, agencyId: bodyAgencyId } = req.body;
-    const targetAgencyId = isAppOwner ? bodyAgencyId : userAgencyId;
+    const targetAgencyId = isAppOwner ? requireAgencyId({ agencyId: bodyAgencyId }) : userAgencyId;
     if (!targetAgencyId) return res.status(400).json({ message: 'Target agency is required' });
 
     const requestedRoleName = bodyRoleName || bodyRole;
@@ -229,7 +238,7 @@ const RELAY_ONLINE_MS = 2 * 60 * 1000;
 
 exports.getRelayStatus = async (req, res) => {
   try {
-    const { agencyId } = req.user;
+    const agencyId = requireAgencyId(req.user);
     if (!agencyId) return res.json({ online: false, activeRelays: 0 });
 
     // Dřív se počítala velikost místnosti `agency_<id>`. Do té ale vstupuje

@@ -2,6 +2,7 @@ const prisma = require('../services/db');
 const logger = require('../services/logger');
 const safetyService = require('../services/safetyService');
 const { sendGhostCallPush } = require('../services/pushService');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 // Stavy, ve kterých je relace "živá" — drží se stejné definice jako trackerController.
 const ACTIVE_SESSION_STATES = ['CHECKED_IN', 'GRACE', 'ESCALATED'];
@@ -16,7 +17,7 @@ class SafetyController {
         const session = await prisma.safetySession.findUnique({ where: { id }, select: { agencyId: true } });
         if (!session) { res.status(404).json({ message: 'Session not found' }); return null; }
         const { role, agencyId } = req.user || {};
-        if (!role?.isAppOwner && session.agencyId !== agencyId) {
+        if (!assertSameAgency(session.agencyId, agencyId, { allowOwner: true, role })) {
             res.status(403).json({ message: 'Access denied' }); return null;
         }
         return session;
@@ -28,20 +29,24 @@ class SafetyController {
     async createSession(req, res) {
         try {
             const { profileId, bookingId, plannedEndAt, graceMinutes = 10, locationType = 'incall' } = req.body;
-            const { role, agencyId: userAgencyId } = req.user;
+            const { role } = req.user;
+            const userAgencyId = requireAgencyId(req.user);
             const isAppOwner = role?.isAppOwner;
             
             let agencyId = userAgencyId;
             if (!agencyId && isAppOwner) {
-                const profile = await prisma.profile.findUnique({ where: { id: profileId } });
-                agencyId = profile?.agencyId;
+                const profile = await prisma.profile.findUnique({ where: { id: profileId }, select: { agencyId: true } });
+                agencyId = requireAgencyId(profile);
             }
 
             // Verify the target profile belongs to the caller's agency (prevents
             // cross-agency profile disclosure via the session-summary include).
             if (!isAppOwner) {
+                if (!agencyId) {
+                    return res.status(403).json({ message: 'Agency context required' });
+                }
                 const targetProfile = await prisma.profile.findUnique({ where: { id: profileId }, select: { agencyId: true } });
-                if (!targetProfile || targetProfile.agencyId !== agencyId) {
+                if (!targetProfile || !assertSameAgency(targetProfile.agencyId, agencyId)) {
                     return res.status(403).json({ message: 'Profile not in your agency' });
                 }
             }
@@ -64,6 +69,9 @@ class SafetyController {
                 existingActive = await prisma.safetySession.findUnique({
                     where: { bookingId: String(bookingId) }
                 });
+                if (existingActive && !assertSameAgency(existingActive.agencyId, agencyId, { allowOwner: true, role })) {
+                    return res.status(403).json({ message: 'Access denied' });
+                }
                 if (existingActive && existingActive.state === 'RESOLVED') {
                     existingActive = null;   // uzavřenou relaci neoživujeme
                 }
@@ -71,7 +79,11 @@ class SafetyController {
 
             if (!existingActive) {
                 existingActive = await prisma.safetySession.findFirst({
-                    where: { profileId, state: { in: ACTIVE_SESSION_STATES } },
+                    where: {
+                        profileId,
+                        ...(agencyId ? { agencyId } : {}),
+                        state: { in: ACTIVE_SESSION_STATES }
+                    },
                     orderBy: { createdAt: 'desc' }
                 });
             }
@@ -195,6 +207,9 @@ class SafetyController {
         try {
             const { role, agencyId } = req.user || {};
             const isAppOwner = role?.isAppOwner;
+            if (!isAppOwner && !agencyId) {
+                return res.status(403).json({ message: 'Agency context required' });
+            }
             
             const session = await prisma.safetySession.findFirst({
                 where: {
@@ -223,6 +238,9 @@ class SafetyController {
         try {
             const { role, agencyId } = req.user || {};
             const isAppOwner = role?.isAppOwner;
+            if (!isAppOwner && !agencyId) {
+                return res.status(403).json({ message: 'Agency context required' });
+            }
 
             const sessions = await prisma.safetySession.findMany({
                 where: {
@@ -387,7 +405,6 @@ class SafetyController {
         try {
             const { profileId } = req.body;
             const { role, agencyId: userAgencyId } = req.user || {};
-            const isAppOwner = role?.isAppOwner;
 
             if (!profileId) {
                 return res.status(400).json({ message: 'profileId is required' });
@@ -398,7 +415,7 @@ class SafetyController {
                 select: { id: true, name: true, agencyId: true, ownerId: true }
             });
             if (!profile) return res.status(404).json({ message: 'Profile not found' });
-            if (!isAppOwner && profile.agencyId !== userAgencyId) {
+            if (!assertSameAgency(profile.agencyId, userAgencyId, { allowOwner: true, role })) {
                 return res.status(403).json({ message: 'Profile not in your agency' });
             }
 
@@ -499,13 +516,14 @@ class SafetyController {
      */
     async getSettings(req, res) {
         try {
-            const { agencyId } = req.user;
+            const agencyId = requireAgencyId(req.user);
             if (!agencyId) return res.status(400).json({ message: 'Agency context required' });
 
             const agency = await prisma.agency.findUnique({
                 where: { id: agencyId },
                 select: { extraFeatures: true }
             });
+            if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
             const features = JSON.parse(agency.extraFeatures || '{}');
             const safetySettings = features.safetySettings || {
@@ -525,10 +543,12 @@ class SafetyController {
      */
     async updateSettings(req, res) {
         try {
-            const { agencyId } = req.user;
+            const agencyId = requireAgencyId(req.user);
+            if (!agencyId) return res.status(403).json({ message: 'Agency context required' });
             const { audioSentinelEnabled, audioSentinelInterval, audioSentinelVolume } = req.body;
 
             const agency = await prisma.agency.findUnique({ where: { id: agencyId } });
+            if (!agency) return res.status(404).json({ message: 'Agency not found' });
             const features = JSON.parse(agency.extraFeatures || '{}');
             
             features.safetySettings = {

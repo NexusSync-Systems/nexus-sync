@@ -1,19 +1,17 @@
 const prisma = require('../services/db');
 const logger = require('../services/logger');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 const callStatus = (status) => (typeof status === 'string' ? status.toLowerCase() : status);
 
 const isAppOwner = (req) => req.user?.role?.isAppOwner === true;
 
 const getScopedAgencyId = (req) => {
-  const agencyId = req.user?.agencyId || req.agencyId || req.agency?.id;
-  return agencyId ? String(agencyId) : null;
+  return requireAgencyId({ agencyId: req.user?.agencyId || req.agencyId || req.agency?.id });
 };
 
 const ownsAgencyResource = (req, agencyId) => {
-  if (isAppOwner(req)) return true;
-  const scopedAgencyId = getScopedAgencyId(req);
-  return scopedAgencyId && String(agencyId) === scopedAgencyId;
+  return assertSameAgency(agencyId, getScopedAgencyId(req), { allowOwner: true, role: req.user?.role });
 };
 
 const findProfileForCallWrite = async (profileId, req) => {
@@ -51,11 +49,13 @@ const rejectSpoofedAgency = (req, res, suppliedAgencyId) => {
 };
 
 const verifyScopedInstallation = async (installationId, agencyId) => {
-  if (!installationId || !agencyId) return true;
+  if (!installationId) return true;
+  const validAgencyId = requireAgencyId({ agencyId });
+  if (!validAgencyId) return false;
   const binding = await prisma.deviceBinding.findFirst({
     where: {
       installationId: String(installationId),
-      agencyId: String(agencyId),
+      agencyId: validAgencyId,
       active: true
     },
     select: { id: true }
@@ -128,7 +128,7 @@ class CallController {
    */
   async getLogs(req, res) {
     try {
-      const agencyId = req.user?.agencyId;
+      const agencyId = requireAgencyId(req.user);
       if (!agencyId) return res.status(403).json({ message: 'No agency' });
 
       const { profileId } = req.query;
@@ -169,7 +169,7 @@ class CallController {
    */
   async getStats(req, res) {
     try {
-      const agencyId = req.user?.agencyId;
+      const agencyId = requireAgencyId(req.user);
       if (!agencyId) return res.status(403).json({ message: 'No agency' });
 
       const { profileId } = req.query;

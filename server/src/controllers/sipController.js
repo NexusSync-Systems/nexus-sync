@@ -16,6 +16,7 @@ const { getIO }      = require('../services/socket');
 const { regenerateAsteriskConfig } = require('../services/asteriskConfigGenerator');
 const crypto = require('crypto');
 const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 
 // ─── In-memory SIP status ping table ────────────────────────────────────────
 // installationId → { registeredAt, lastPingAt, sipUser, profileName, agencyId }
@@ -140,11 +141,12 @@ exports.setConfig = async (req, res) => {
       return res.status(400).json({ message: 'SIP username, password and server are required' });
     }
 
-    // Validace agencyId — admin může měnit jen bindingy své agentury
+    // Validace agencyId — admin může měnit jen bindingy své agentury (fail-closed)
     const agencyId = req.user?.agencyId;
     const role     = req.user?.role;
-    const where    = { id: bindingId };
-    if (!isAppOwnerRole(role) && agencyId) where.agencyId = agencyId;
+    const isOwner  = isAppOwnerRole(role);
+    if (!isOwner && !agencyId) return res.status(403).json({ message: 'Agency context required' });
+    const where    = { id: bindingId, ...(isOwner ? {} : { agencyId }) };
 
     const binding = await prisma.deviceBinding.findFirst({ where, select: { id: true } });
     if (!binding) return res.status(404).json({ message: 'Device binding not found' });
@@ -187,8 +189,9 @@ exports.deleteConfig = async (req, res) => {
     const { bindingId } = req.params;
     const agencyId = req.user?.agencyId;
     const role     = req.user?.role;
-    const where    = { id: bindingId };
-    if (!isAppOwnerRole(role) && agencyId) where.agencyId = agencyId;
+    const isOwner  = isAppOwnerRole(role);
+    if (!isOwner && !agencyId) return res.status(403).json({ message: 'Agency context required' });
+    const where    = { id: bindingId, ...(isOwner ? {} : { agencyId }) };
 
     const binding = await prisma.deviceBinding.findFirst({ where, select: { id: true } });
     if (!binding) return res.status(404).json({ message: 'Device binding not found' });
@@ -223,8 +226,9 @@ exports.resetConfig = async (req, res) => {
     const { bindingId } = req.params;
     const agencyId = req.user?.agencyId;
     const role     = req.user?.role;
-    const where    = { id: bindingId };
-    if (!isAppOwnerRole(role) && agencyId) where.agencyId = agencyId;
+    const isOwner  = isAppOwnerRole(role);
+    if (!isOwner && !agencyId) return res.status(403).json({ message: 'Agency context required' });
+    const where    = { id: bindingId, ...(isOwner ? {} : { agencyId }) };
 
     const binding = await prisma.deviceBinding.findFirst({ where, select: { id: true, agencyId: true } });
     if (!binding) return res.status(404).json({ message: 'Device binding not found' });
@@ -370,7 +374,7 @@ exports.getCallMeta = async (req, res) => {
     for (const [k, v] of callMetaMap) { if (v.ts < cutoff) callMetaMap.delete(k); }
 
     const meta = callMetaMap.get(from);
-    if (meta && !isAppOwnerRole(req.user?.role) && String(meta.agencyId) !== String(req.user?.agencyId)) {
+    if (meta && !assertSameAgency(meta.agencyId, req.user?.agencyId, { allowOwner: true, role: req.user?.role })) {
       return res.status(403).json({ ok: false, message: 'Access denied' });
     }
     return res.json({ ok: true, meta: meta || null });
@@ -385,12 +389,14 @@ exports.getStatus = async (req, res) => {
   try {
     const agencyId = req.user?.agencyId;
     const role     = req.user?.role;
+    const isOwner  = isAppOwnerRole(role);
+    if (!isOwner && !agencyId) return res.status(403).json({ message: 'Agency context required' });
 
     const bindings = await prisma.deviceBinding.findMany({
       where: {
         active:   true,
         sipUser:  { not: null },
-        ...(!isAppOwnerRole(role) && agencyId ? { agencyId } : {}),
+        ...(isOwner ? {} : { agencyId }),
       },
       select: {
         id:             true,
@@ -435,14 +441,18 @@ exports.getStatus = async (req, res) => {
 exports.reloadAsterisk = async (req, res) => {
   try {
     const role     = req.user?.role;
-    const agencyId = req.user?.agencyId;
+    const isOwner  = isAppOwnerRole(role);
+    const agencyId = requireAgencyId(req.user);
 
     if (!requireSipAdmin(req, res)) return;
+    if (!isOwner && !agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
+    }
 
     console.log(`[Asterisk] Manuální reload spuštěn uživatelem ${req.user?.userId} (${role})`);
 
     const result = await regenerateAsteriskConfig({
-      agencyId: isAppOwnerRole(role) ? null : agencyId, // App Owner vidi vse
+      agencyId: isOwner ? null : agencyId, // App Owner vidi vse
       decrypt,
     });
 

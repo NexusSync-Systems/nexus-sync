@@ -8,6 +8,9 @@ exports.getPayoutSummary = async (req, res) => {
     if (!isManagerRole(role)) {
       return res.status(403).json({ message: 'Access denied' });
     }
+    if (!agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
+    }
 
     const { startDate, endDate } = req.query;
     
@@ -62,6 +65,9 @@ exports.exportPayouts = async (req, res) => {
     const { agencyId, role } = req.user;
     if (!isManagerRole(role)) {
       return res.status(403).json({ message: 'Access denied' });
+    }
+    if (!agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
     }
 
     const { startDate, endDate } = req.query;

@@ -1,5 +1,6 @@
 const prisma = require('../services/db');
-const { isManagerRole } = require('../utils/authz');
+const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
+const { requireAgencyId, assertSameAgency } = require('../utils/tenantScope');
 const aiService = require('../services/aiService');
 
 // GET /api/ai/status — Check AI/Ollama connectivity
@@ -12,11 +13,12 @@ const aiService = require('../services/aiService');
  * statistika nadstavba.
  */
 async function recordSuggestion({ agencyId, profileId, chatId, source, model }) {
-  if (!agencyId) return null;
+  const validAgencyId = requireAgencyId({ agencyId });
+  if (!validAgencyId) return null;
   try {
     const row = await prisma.aiSuggestion.create({
       data: {
-        agencyId: String(agencyId),
+        agencyId: validAgencyId,
         profileId: profileId ? String(profileId) : null,
         chatId: chatId ? String(chatId) : null,
         source,
@@ -48,9 +50,12 @@ exports.suggestReply = async (req, res) => {
 
     if (profileId) {
       const profile = await prisma.profile.findUnique({ 
-        where: { id: profileId }, 
+        where: { id: String(profileId) }, 
         include: { agency: true } 
       });
+      if (profile && !assertSameAgency(profile.agencyId, req.user?.agencyId, { allowOwner: true, role: req.user?.role })) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
       if (profile) {
         const data = typeof profile.data === 'string' ? JSON.parse(profile.data) : (profile.data || {});
         profileContext = data.biography || "";
@@ -165,15 +170,19 @@ exports.recordOutcome = async (req, res) => {
   try {
     const { id } = req.params;
     const { outcome, messageId } = req.body;
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     const operatorId = req.user?.userId || req.user?.id;
+
+    if (!agencyId && !isAppOwnerRole(req.user?.role)) {
+      return res.status(403).json({ message: 'No agency' });
+    }
 
     if (!OUTCOMES.includes(outcome)) {
       return res.status(400).json({ message: `outcome musí být jedno z: ${OUTCOMES.join(', ')}` });
     }
 
     const existing = await prisma.aiSuggestion.findUnique({ where: { id: String(id) } });
-    if (!existing || existing.agencyId !== agencyId) {
+    if (!existing || !assertSameAgency(existing.agencyId, agencyId, { allowOwner: true, role: req.user?.role })) {
       return res.status(404).json({ message: 'Návrh nenalezen' });
     }
     // Jednou rozhodnutý návrh se nepřepisuje — jinak by šlo poměr měnit zpětně.
@@ -214,7 +223,7 @@ exports.recordOutcome = async (req, res) => {
  */
 exports.suggestionStats = async (req, res) => {
   try {
-    const agencyId = req.user?.agencyId;
+    const agencyId = requireAgencyId(req.user);
     if (!agencyId) return res.status(403).json({ message: 'No agency' });
     if (!isManagerRole(req.user?.role)) {
       return res.status(403).json({ message: 'Statistika AI je přístupná jen vedoucím rolím.' });

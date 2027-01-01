@@ -1,20 +1,23 @@
 const prisma = require('../services/db');
 const { isEffectiveAdmin } = require('./roleController');
+const { isAppOwnerRole } = require('../utils/authz');
+const { requireAgencyId } = require('../utils/tenantScope');
 const crypto = require('crypto');
 
 // Utility: log an audit event (call from other controllers)
 exports.logAction = async (agencyId, userId, action, details = null) => {
   try {
-    // 1. Get the last log's hash to build the chain
+    const normalizedAgencyId = requireAgencyId({ agencyId });
+    // 1. Get the last log's hash to build the chain (explicit null avoids Prisma omitting undefined filter)
     const lastLog = await prisma.auditLog.findFirst({
-      where: { agencyId },
+      where: { agencyId: normalizedAgencyId },
       orderBy: { timestamp: 'desc' }
     });
     const previousHash = lastLog?.integrityHash || 'NEXUS_ROOT_HASH';
 
     // 2. Prepare data for hashing
     const timestamp = new Date();
-    const dataToHash = `${agencyId}|${userId}|${action}|${JSON.stringify(details)}|${timestamp.toISOString()}|${previousHash}`;
+    const dataToHash = `${normalizedAgencyId}|${userId}|${action}|${JSON.stringify(details)}|${timestamp.toISOString()}|${previousHash}`;
     
     // 3. Calculate SHA-256 hash
     const hash = crypto.createHash('sha256').update(dataToHash).digest('hex');
@@ -22,7 +25,7 @@ exports.logAction = async (agencyId, userId, action, details = null) => {
     // 4. Create log entry
     await prisma.auditLog.create({
       data: { 
-        agencyId, 
+        agencyId: normalizedAgencyId, 
         userId, 
         action, 
         details, 
@@ -38,18 +41,23 @@ exports.logAction = async (agencyId, userId, action, details = null) => {
 // GET /api/audit-logs — list audit logs for the agency
 exports.getAuditLogs = async (req, res) => {
   try {
-    const { agencyId, role } = req.user;
+    const { role } = req.user;
+    const agencyId = requireAgencyId(req.user);
+    const isAppOwner = isAppOwnerRole(role);
     const effectiveAdmin = await isEffectiveAdmin(role, agencyId);
 
     // Only Agency Admin (or merged Manager) or App Owner can access audit logs
-    if (!effectiveAdmin && !role?.isAppOwner) {
+    if (!effectiveAdmin && !isAppOwner) {
       return res.status(403).json({ message: 'Only Agency Admin can access audit logs' });
+    }
+    if (!isAppOwner && !agencyId) {
+      return res.status(403).json({ message: 'Agency context required' });
     }
 
     const { page = 1, limit = 50, action, userId } = req.query;
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
-    const where = role?.isAppOwner ? {} : { agencyId };
+    const where = isAppOwner ? {} : { agencyId };
     if (action) where.action = { contains: action, mode: 'insensitive' };
     if (userId) where.userId = userId;
 
