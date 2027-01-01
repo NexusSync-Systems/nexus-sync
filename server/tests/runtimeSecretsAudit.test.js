@@ -53,4 +53,35 @@ describe('runtime secret audit', () => {
     expect(result.stderr).toContain('ALLOW_UNSIGNED_BILLING_WEBHOOK');
     expect(result.stderr).toContain('ALLOW_MOCK_BILLING');
   });
+
+  it('rejects wildcard, null, malformed, unsupported protocol, and wildcard-host ALLOWED_ORIGINS', () => {
+    const result = runAudit({
+      ...validCoreEnv(),
+      ALLOWED_ORIGINS: '*, null, https://, not-a-url, ftp://files.example.eu, https://*.example.eu'
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('must not contain wildcard (*) or null');
+    expect(result.stderr).toContain('invalid origin(s) (4)');
+    expect(result.stderr).toContain('does not include any valid https:// origin');
+  });
+
+  it('warns on insecure http:// ALLOWED_ORIGINS in production and passes with valid https:// origin', () => {
+    const httpOnly = runAudit({
+      ...validCoreEnv(),
+      ALLOWED_ORIGINS: 'http://insecure.example.eu'
+    });
+
+    expect(httpOnly.status).toBe(0);
+    expect(httpOnly.stderr).toContain('[warning] ALLOWED_ORIGINS: ALLOWED_ORIGINS contains insecure http:// origin(s)');
+    expect(httpOnly.stderr).toContain('does not include any valid https:// origin');
+
+    const validHttps = runAudit({
+      ...validCoreEnv(),
+      ALLOWED_ORIGINS: 'https://hub.example.eu'
+    });
+
+    expect(validHttps.status).toBe(0);
+    expect(validHttps.stderr).not.toContain('ALLOWED_ORIGINS');
+  });
 });
