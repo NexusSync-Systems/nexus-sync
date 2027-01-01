@@ -1,37 +1,88 @@
 const prisma = require('../services/db');
+const logger = require('../services/logger');
 const { isEffectiveAdmin } = require('./roleController');
+const { redactSensitiveData, redactInlineSecrets, stripControlChars } = require('../utils/redact');
 const crypto = require('crypto');
 
-// Utility: log an audit event (call from other controllers)
-exports.logAction = async (agencyId, userId, action, details = null) => {
-  try {
-    // 1. Get the last log's hash to build the chain
-    const lastLog = await prisma.auditLog.findFirst({
-      where: { agencyId },
-      orderBy: { timestamp: 'desc' }
-    });
-    const previousHash = lastLog?.integrityHash || 'NEXUS_ROOT_HASH';
+const GLOBAL_CHAIN_KEY = '__global__';
+const agencyChains = new Map();
+const MAX_LIMIT = 200;
+const DEFAULT_LIMIT = 50;
+const MAX_ACTION_LENGTH = 200;
 
-    // 2. Prepare data for hashing
-    const timestamp = new Date();
-    const dataToHash = `${agencyId}|${userId}|${action}|${JSON.stringify(details)}|${timestamp.toISOString()}|${previousHash}`;
-    
-    // 3. Calculate SHA-256 hash
-    const hash = crypto.createHash('sha256').update(dataToHash).digest('hex');
+function serializeForAgency(agencyId, task) {
+  const key = agencyId || GLOBAL_CHAIN_KEY;
+  const previous = agencyChains.get(key) || Promise.resolve();
+  const next = previous
+    .catch(() => {})
+    .then(task);
 
-    // 4. Create log entry
-    await prisma.auditLog.create({
-      data: { 
-        agencyId, 
-        userId, 
-        action, 
-        details, 
-        timestamp,
-        integrityHash: hash // Store the signature
+  const tracked = next
+    .catch(() => {})
+    .finally(() => {
+      if (agencyChains.get(key) === tracked) {
+        agencyChains.delete(key);
       }
     });
+
+  agencyChains.set(key, tracked);
+  return next;
+}
+
+function normalizeDetails(details) {
+  if (details === null || details === undefined) return null;
+  const redacted = redactSensitiveData(details);
+  if (typeof redacted === 'string') return redacted;
+  try {
+    return JSON.stringify(redacted);
+  } catch {
+    return '[Unserializable details]';
+  }
+}
+
+// Utility: log an audit event (call from other controllers or middleware)
+exports.logAction = async (agencyId, userId, action, details = null) => {
+  const safeAgencyId = agencyId || null;
+  const safeUserId = userId || null;
+  const safeAction = redactInlineSecrets(stripControlChars(String(action || 'UNKNOWN_ACTION')), MAX_ACTION_LENGTH);
+  const safeDetails = normalizeDetails(details);
+
+  try {
+    return await serializeForAgency(safeAgencyId, async () => {
+      // 1. Get the last log's hash to build the chain (serialized per agency, deterministic order)
+      const lastLog = await prisma.auditLog.findFirst({
+        where: { agencyId: safeAgencyId },
+        orderBy: [{ timestamp: 'desc' }, { id: 'desc' }]
+      });
+      const previousHash = lastLog?.integrityHash || 'NEXUS_ROOT_HASH';
+
+      // 2. Prepare data for hashing
+      const timestamp = new Date();
+      const dataToHash = `${safeAgencyId}|${safeUserId}|${safeAction}|${JSON.stringify(safeDetails)}|${timestamp.toISOString()}|${previousHash}`;
+
+      // 3. Calculate SHA-256 hash
+      const hash = crypto.createHash('sha256').update(dataToHash).digest('hex');
+
+      // 4. Create log entry
+      return prisma.auditLog.create({
+        data: {
+          agencyId: safeAgencyId,
+          userId: safeUserId,
+          action: safeAction,
+          details: safeDetails,
+          timestamp,
+          integrityHash: hash
+        }
+      });
+    });
   } catch (err) {
-    console.error('Audit log write error:', err);
+    logger.error('Audit log write error', {
+      agencyId: safeAgencyId,
+      userId: safeUserId,
+      action: safeAction,
+      error: err.message
+    });
+    return null;
   }
 };
 
@@ -46,12 +97,27 @@ exports.getAuditLogs = async (req, res) => {
       return res.status(403).json({ message: 'Only Agency Admin can access audit logs' });
     }
 
-    const { page = 1, limit = 50, action, userId } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    // Agency-scoped users must never access global (agencyId: null) or cross-agency logs
+    if (!role?.isAppOwner && !agencyId) {
+      return res.status(403).json({ message: 'Agency scope required to access audit logs' });
+    }
 
+    const parsedPage = Number.parseInt(req.query.page, 10);
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+    const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? Math.min(parsedLimit, MAX_LIMIT)
+      : DEFAULT_LIMIT;
+    const skip = (page - 1) * limit;
+
+    const { action, userId } = req.query;
     const where = role?.isAppOwner ? {} : { agencyId };
-    if (action) where.action = { contains: action, mode: 'insensitive' };
-    if (userId) where.userId = userId;
+    if (typeof action === 'string' && action.trim()) {
+      where.action = { contains: action.trim().slice(0, MAX_ACTION_LENGTH), mode: 'insensitive' };
+    }
+    if (typeof userId === 'string' && userId.trim()) {
+      where.userId = userId.trim().slice(0, 128);
+    }
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
@@ -61,7 +127,7 @@ exports.getAuditLogs = async (req, res) => {
         },
         orderBy: { timestamp: 'desc' },
         skip,
-        take: parseInt(limit)
+        take: limit
       }),
       prisma.auditLog.count({ where })
     ]);
@@ -74,14 +140,14 @@ exports.getAuditLogs = async (req, res) => {
         userName: l.user?.name || 'System',
         userEmail: l.user?.email || null,
         timestamp: l.timestamp,
-        hash: l.integrityHash // Exposed for UI validation
+        hash: l.integrityHash
       })),
       total,
-      page: parseInt(page),
-      pages: Math.ceil(total / parseInt(limit))
+      page,
+      pages: Math.ceil(total / limit)
     });
   } catch (error) {
-    console.error('Error fetching audit logs:', error);
+    logger.error('Error fetching audit logs', { error: error.message });
     res.status(500).json({ message: 'Failed to fetch audit logs' });
   }
 };

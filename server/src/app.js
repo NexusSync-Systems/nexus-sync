@@ -6,6 +6,7 @@ const rateLimit = require('express-rate-limit');
 const logger = require('./services/logger');
 const { sendAlert } = require('./services/alertService');
 const billingController = require('./controllers/billingController');
+const auditMiddleware = require('./middleware/auditMiddleware');
 
 // ── Startup: enforce required secrets ────────────────────────────────────────
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
@@ -61,14 +62,12 @@ const app = express();
 
 app.set('trust proxy', 1);
 
-// Redact sensitive query params before any URL is logged
-const redactUrl = (url) => String(url).replace(/([?&](?:secret|token|password|api[_-]?key)=)[^&#]*/gi, '$1[REDACTED]');
+// Access & audit logging for all requests (including webhook, downloads and auth errors).
+// Never reads req.body before express.raw() on /api/billing/webhook.
+app.use(auditMiddleware);
 
-// Static file serving for downloads with logging
-app.use('/downloads', (req, res, next) => {
-  console.log(`[Static] Request for: ${redactUrl(req.url)}`);
-  next();
-}, express.static(path.join(__dirname, '..', 'public', 'downloads')));
+// Static file serving for downloads (access logged by auditMiddleware)
+app.use('/downloads', express.static(path.join(__dirname, '..', 'public', 'downloads')));
 
 // Rate limiting: global 5000 req/15min
 const limiter = rateLimit({
@@ -232,12 +231,6 @@ if (process.env.NODE_ENV !== 'test') {
     // Schema integrity check is best-effort
   });
 }
-
-// Request logging middleware
-app.use((req, res, next) => {
-  logger.info(`${req.method} ${redactUrl(req.url)} - ${req.ip}`);
-  next();
-});
 
 // Routes
 app.use('/api/auth', authRoutes);

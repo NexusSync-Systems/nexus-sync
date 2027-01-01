@@ -139,6 +139,7 @@ exports.updateRolePermissions = async (req, res) => {
 
         logger.info(`Role ${id} permissions updated by ${req.user.userId}`);
         const { logAction } = require('./auditController');
+        res.locals.auditLogged = true;
         logAction(req.user.agencyId, req.user.userId || req.user.id, 'ROLE_UPDATED', `Role "${existingRole.name}" permissions changed`);
         res.json(role);
     } catch (error) {
@@ -222,6 +223,7 @@ exports.toggleAdminMerge = async (req, res) => {
 
         logger.info(`Manager role (${id}) admin-merge → ${newMerged}`);
         const { logAction } = require('./auditController');
+        res.locals.auditLogged = true;
         logAction(existing.agencyId, req.user.userId, 'ROLE_MERGE_TOGGLED',
             `Manager role merged_with_admin set to ${newMerged}`);
 

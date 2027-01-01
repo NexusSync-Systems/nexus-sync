@@ -239,6 +239,7 @@ exports.login = async (req, res) => {
     const refreshToken = await generateRefreshToken(userWithProfile.id);
     setRefreshCookie(res, refreshToken);
 
+    res.locals.auditLogged = true;
     logAction(userWithProfile.agencyId, userWithProfile.id, 'LOGIN', `User ${userWithProfile.email} logged in`);
 
     res.json({
@@ -381,6 +382,7 @@ exports.registerAgency = async (req, res) => {
       await applyReferral(referralCode, result.agency.id);
     }
 
+    res.locals.auditLogged = true;
     logAction(result.agency.id, result.user.id, 'AGENCY_REGISTERED', `Agency "${agencyName}" created`);
 
     // Send registration confirmation email (non-blocking)
@@ -626,6 +628,7 @@ exports.setSecurityPin = async (req, res) => {
       data: { securityPin: hashedPin }
     });
     
+    res.locals.auditLogged = true;
     logAction(user.agencyId, user.id, 'SECURITY_PIN_UPDATE', 'User updated security PIN');
     res.json({ message: 'Security PIN updated successfully' });
   } catch (error) {

@@ -1,10 +1,17 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../services/db');
 
+function setAuditReason(res, reason) {
+  if (res && res.locals) {
+    res.locals.auditReason = reason;
+  }
+}
+
 module.exports = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      setAuditReason(res, 'missing_token');
       return res.status(401).json({ message: 'No token provided' });
     }
 
@@ -13,6 +20,7 @@ module.exports = async (req, res, next) => {
 
     // Single-purpose tokens (e.g. password reset) must not act as session bearers.
     if (decoded.type === 'password_reset') {
+      setAuditReason(res, 'invalid_token_type');
       return res.status(401).json({ message: 'Invalid token type' });
     }
 
@@ -30,6 +38,7 @@ module.exports = async (req, res, next) => {
     // Relay tokeny (automatizace) jsou revokovatelné přes user.tokenVersion.
     if (decoded.type === 'relay') {
       if (!dbUser || (decoded.tv || 0) !== (dbUser.tokenVersion || 0)) {
+        setAuditReason(res, 'relay_token_revoked');
         return res.status(401).json({ message: 'Relay token revoked' });
       }
     }
@@ -44,6 +53,7 @@ module.exports = async (req, res, next) => {
     req.user = decoded;
     next();
   } catch {
+    setAuditReason(res, 'invalid_or_expired_token');
     return res.status(401).json({ message: 'Invalid or expired token' });
   }
 };
