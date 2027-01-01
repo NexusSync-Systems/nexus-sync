@@ -746,6 +746,7 @@ class BillingController {
           poznamka: poznamka || null,
         })
       );
+      res.locals.auditLogged = true;
     } catch (e) {
       logger.error('[Billing] Potvrzení proběhlo, ale nezapsalo se do auditu:', e.message);
     }
