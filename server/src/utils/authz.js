@@ -43,12 +43,58 @@ const requireManager = (req, res, next) => {
   next();
 };
 
+const FORBIDDEN_PERMISSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const parsePermissions = (rawPermissions) => {
+  if (!rawPermissions) return {};
+  let parsed = rawPermissions;
+  if (typeof rawPermissions === 'string') {
+    try {
+      parsed = JSON.parse(rawPermissions);
+    } catch {
+      return {};
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+  const clean = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!FORBIDDEN_PERMISSION_KEYS.has(key)) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+};
+
+// Fail-closed permission evaluation: unknown key, invalid JSON, missing role,
+// non-boolean truthy value or prototype-pollution key always evaluates to false.
+const hasPermission = (role, permissionKey) => {
+  if (typeof permissionKey !== 'string') return false;
+  const key = permissionKey.trim();
+  if (!key || FORBIDDEN_PERMISSION_KEYS.has(key)) return false;
+  if (isAppOwnerRole(role)) return true;
+  if (!role || typeof role !== 'object') return false;
+  const perms = parsePermissions(role.permissions);
+  return Object.prototype.hasOwnProperty.call(perms, key) && perms[key] === true;
+};
+
+const requirePermission = (permissionKey) => (req, res, next) => {
+  if (!hasPermission(req.user?.role, permissionKey)) {
+    return res.status(403).json({ message: 'Insufficient permissions' });
+  }
+  next();
+};
+
 module.exports = {
   roleName,
   normalizedRoleName,
   isAppOwnerRole,
   isManagerRole,
   isModelRole,
+  parsePermissions,
+  hasPermission,
   requireAppOwner,
-  requireManager
+  requireManager,
+  requirePermission
 };

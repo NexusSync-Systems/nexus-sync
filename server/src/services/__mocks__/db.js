@@ -37,6 +37,7 @@ const prismaMock = {
   auditLog: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), count: jest.fn(), deleteMany: jest.fn() },
   dataAccessLog: { findMany: jest.fn(), create: jest.fn(), count: jest.fn(), deleteMany: jest.fn() },
   inventoryLocation: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), delete: jest.fn() },
+  inventoryItem: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
   emergencyEvent: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
   emergencyReceipt: { findUnique: jest.fn(), update: jest.fn() },
   $transaction: jest.fn((input) => Array.isArray(input) ? Promise.all(input) : input(prismaMock)),

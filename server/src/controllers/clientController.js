@@ -31,6 +31,7 @@ exports.getClientByPhone = async (req, res) => {
   try {
     const { phone } = req.params;
     const { agencyId } = req.user;
+    if (!agencyId) return res.status(400).json({ message: 'Agency ID required' });
     const phoneVariants = getPhoneLookupValues(phone);
 
     const client = await prisma.client.findFirst({
@@ -91,6 +92,7 @@ exports.updateClient = async (req, res) => {
 exports.getClientStats = async (req, res) => {
   try {
     const { agencyId } = req.user;
+    if (!agencyId) return res.status(400).json({ message: 'Agency ID required' });
     
     const [totalClients, vipClients, totalRevenue] = await Promise.all([
       prisma.client.count({ where: { agencyId } }),

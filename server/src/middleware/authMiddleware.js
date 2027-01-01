@@ -1,6 +1,8 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../services/db');
 
+const ALLOWED_TOKEN_TYPES = new Set(['access', 'relay']);
+
 function setAuditReason(res, reason) {
   if (res && res.locals) {
     res.locals.auditReason = reason;
@@ -16,22 +18,34 @@ module.exports = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
+    if (!token) {
+      setAuditReason(res, 'missing_token');
+      return res.status(401).json({ message: 'No token provided' });
+    }
+
     const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
 
-    // Single-purpose tokens (e.g. password reset) must not act as session bearers.
-    if (decoded.type === 'password_reset') {
+    // Allowlist token types: standard access tokens omit `type` (undefined),
+    // explicit 'access' and 'relay' are allowed. Single-purpose tokens
+    // (e.g. password_reset, refresh, or unknown types) must never act as bearers.
+    if (decoded.type !== undefined && !ALLOWED_TOKEN_TYPES.has(decoded.type)) {
       setAuditReason(res, 'invalid_token_type');
       return res.status(401).json({ message: 'Invalid token type' });
     }
 
-    // Jediný DB lookup: čerstvá role (autorita) + tokenVersion (revokace relay tokenů).
+    if (typeof decoded.userId !== 'string' || !decoded.userId.trim()) {
+      setAuditReason(res, 'invalid_token_payload');
+      return res.status(401).json({ message: 'Invalid token payload' });
+    }
+
+    // Jediný DB lookup: čerstvá role (autorita vč. permissions) + tokenVersion (revokace relay tokenů).
     // #7: NIKDY nedůvěřujeme roli zapečené v JWT — zastará, jakmile admin uživateli
     // roli změní (degradace/povýšení). Autoritou je vždy aktuální role z DB.
     const dbUser = await prisma.user.findUnique({
       where: { id: decoded.userId },
       select: {
         tokenVersion: true,
-        role: { select: { name: true, isManager: true, isAppOwner: true } }
+        role: { select: { name: true, isManager: true, isAppOwner: true, permissions: true } }
       }
     });
 

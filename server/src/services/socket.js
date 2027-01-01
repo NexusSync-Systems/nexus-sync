@@ -33,7 +33,14 @@ async function resolveSocketUser(auth = {}) {
   }
   const token = auth.token;
   if (!token) throw new Error('No token provided');
-  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+  const allowedTokenTypes = new Set(['access', 'relay']);
+  if (decoded.type !== undefined && !allowedTokenTypes.has(decoded.type)) {
+    throw new Error('Invalid token type');
+  }
+  if (typeof decoded.userId !== 'string' || !decoded.userId.trim()) {
+    throw new Error('Invalid token payload');
+  }
   if (decoded.type === 'relay') {
     const user = await prisma.user.findUnique({ where: { id: decoded.userId }, select: { tokenVersion: true } });
     if (!user || (decoded.tv || 0) !== (user.tokenVersion || 0)) throw new Error('Relay token revoked');
@@ -116,6 +123,10 @@ const init = (server) => {
     }
 
     socket.on('relay_event', (data) => {
+      if (!agencyId) {
+        logger.warn(`[Socket-Relay] Dropped relay_event from ${userId}: missing agencyId`);
+        return;
+      }
       console.log(`[Socket-Relay] Event from ${userId} for agency_${agencyId}:`, data);
       // Přeposlat všem v místnosti (operátorům)
       socket.to(`agency_${agencyId}`).emit('relay_event', data);
