@@ -4,8 +4,10 @@ const safetyController = require('../controllers/safetyController');
 const authMiddleware = require('../middleware/authMiddleware');
 const { validate } = require('../middleware/validate');
 const { createSafetySession, safetyLocation } = require('../middleware/schemas');
+const { requirePermission } = require('../utils/authz');
 
 router.use(authMiddleware);
+router.use(requirePermission('safety'));
 
 // Session Management
 router.post('/sessions', validate(createSafetySession), (req, res) => safetyController.createSession(req, res));

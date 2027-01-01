@@ -43,12 +43,12 @@ describe('Změna oprávnění role se zapíše do auditu', () => {
     prisma.role.findUnique.mockResolvedValue({
       id: 'role-1', name: 'Operator', agencyId: 'agency-1', permissions: '{}'
     });
-    prisma.role.update.mockResolvedValue({ id: 'role-1', permissions: '{"chat":true}' });
+    prisma.role.update.mockResolvedValue({ id: 'role-1', permissions: '{"messaging":true}' });
 
     const res = await request(app)
       .patch('/api/agency/roles/role-1/permissions')
       .set('Authorization', `Bearer ${token(APP_OWNER)}`)
-      .send({ permissions: { chat: true } });
+      .send({ permissions: { messaging: true } });
 
     expect(res.status).toBe(200);
 

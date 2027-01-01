@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const prisma = require('../services/db');
+const { parsePermissions } = require('../constants/permissions');
 
 module.exports = async (req, res, next) => {
   try {
@@ -23,7 +24,7 @@ module.exports = async (req, res, next) => {
       where: { id: decoded.userId },
       select: {
         tokenVersion: true,
-        role: { select: { name: true, isManager: true, isAppOwner: true } }
+        role: { select: { name: true, isManager: true, isAppOwner: true, permissions: true } }
       }
     });
 
@@ -38,7 +39,12 @@ module.exports = async (req, res, next) => {
     // (smazaný účet), roli nepřepisujeme — access token je krátkodobý a refresh
     // takovému účtu stejně selže; instant revokace smazaného účtu řeší tokenVersion.
     if (dbUser?.role) {
-      decoded.role = dbUser.role;
+      decoded.role = dbUser.role.permissions !== undefined
+        ? {
+          ...dbUser.role,
+          permissions: parsePermissions(dbUser.role.permissions)
+        }
+        : { ...dbUser.role };
     }
 
     req.user = decoded;

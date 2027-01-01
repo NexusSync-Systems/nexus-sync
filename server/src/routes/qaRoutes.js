@@ -4,8 +4,10 @@ const ctrl = require('../controllers/qaController');
 const authMiddleware = require('../middleware/authMiddleware');
 const { validate } = require('../middleware/validate');
 const { createQaRecord, updateQaRecord } = require('../middleware/schemas');
+const { requirePermission } = require('../utils/authz');
 
 router.use(authMiddleware);
+router.use(requirePermission('qa_hub'));
 
 // Kontrola komunikace — hodnocení konkrétní zprávy. Jen pro vedoucí role,
 // omezení je v controlleru (isManagerRole).

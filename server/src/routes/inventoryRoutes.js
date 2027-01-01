@@ -4,9 +4,11 @@ const ctrl = require('../controllers/inventoryController');
 const authMiddleware = require('../middleware/authMiddleware');
 const { validate } = require('../middleware/validate');
 const { createInventoryLocation, createInventoryItem, updateInventoryItem } = require('../middleware/schemas');
+const { requirePermission } = require('../utils/authz');
 
-// Apply auth to all inventory routes
+// Apply auth and permission gate to all inventory routes
 router.use(authMiddleware);
+router.use(requirePermission('inventory'));
 
 // Locations
 router.get('/locations', ctrl.getLocations);
