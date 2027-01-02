@@ -82,7 +82,7 @@ describe('Endpoint permission validation', () => {
       role: { name: 'Manager', isManager: true, isAppOwner: false, permissions: JSON.stringify({ analytics: false }) },
     });
 
-    const res = await request(app).get('/api/analytics/summary').set('Authorization', `Bearer ${token}`);
+    const res = await request(app).get('/api/analytics/daily').set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(403);
   });
 
