@@ -2,19 +2,11 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../../../services/db');
 const { apiKeyAuth, requireScope } = require('../../../middleware/apiKeyMiddleware');
-const rateLimit = require('express-rate-limit');
+const { publicApiIpLimiter, publicApiLimiter } = require('../../../middleware/rateLimiters');
 
-// Public API Rate Limiting: 60 requests per minute per API key
-const publicApiLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => req.headers['x-api-key'] || req.ip,
-  message: { message: 'Rate limit exceeded. Public API is limited to 60 requests per minute.' }
-});
-
-// Apply API Key Auth and Rate Limiting to all routes in this router
+// Pre-auth IP limiter protects DB lookup & bcrypt.compare from DoS with random API keys,
+// then post-auth limiter caps valid traffic to 60 req/min per verified API key.
+router.use(publicApiIpLimiter);
 router.use(apiKeyAuth);
 router.use(publicApiLimiter);
 
