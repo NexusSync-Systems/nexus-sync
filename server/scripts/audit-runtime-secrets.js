@@ -237,16 +237,56 @@ function validateRuntimeSecrets() {
     addIssue(issues, 'warning', 'SENTRY_DSN', 'Sentry error tracking is not configured.');
   }
 
-  // CORS allowlist validation
+  // CORS allowlist validation — matches corsOrigins.js rules without importing
+  // logger.js (which would create a logs/ directory during CLI audit runs).
+  const ALLOWED_ORIGIN_PROTOCOLS = new Set(['https:', 'http:', 'capacitor:']);
   const rawAllowedOrigins = value('ALLOWED_ORIGINS')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
-  if (rawAllowedOrigins.some((o) => o === '*' || o.toLowerCase() === 'null')) {
+  const validHttpsOrigins = [];
+  let hasUnsafeOrigin = false;
+  let hasInsecureHttpOrigin = false;
+  const invalidOrigins = [];
+  for (const origin of rawAllowedOrigins) {
+    if (origin === '*' || origin.toLowerCase() === 'null') {
+      hasUnsafeOrigin = true;
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      invalidOrigins.push(origin);
+      continue;
+    }
+    if (
+      !ALLOWED_ORIGIN_PROTOCOLS.has(parsed.protocol) ||
+      !parsed.hostname ||
+      parsed.hostname.includes('*')
+    ) {
+      invalidOrigins.push(origin);
+      continue;
+    }
+    if (parsed.protocol === 'http:') {
+      hasInsecureHttpOrigin = true;
+      continue;
+    }
+    if (parsed.protocol === 'https:') {
+      validHttpsOrigins.push(parsed.origin);
+    }
+  }
+  if (hasUnsafeOrigin) {
     addIssue(issues, 'error', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS must not contain wildcard (*) or null origins when credentials are enabled.');
   }
-  if (productionLike && !rawAllowedOrigins.some((o) => o.startsWith('https://'))) {
-    addIssue(issues, 'warning', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS does not include any https:// origin — custom web domain requests will be blocked by CORS.');
+  if (invalidOrigins.length > 0) {
+    addIssue(issues, 'error', 'ALLOWED_ORIGINS', `ALLOWED_ORIGINS contains invalid origin(s) (${invalidOrigins.length}) — entries must be valid https://, http://, or capacitor:// origins without wildcards.`);
+  }
+  if (productionLike && hasInsecureHttpOrigin) {
+    addIssue(issues, 'warning', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS contains insecure http:// origin(s) — they are ignored in production by corsOrigins.js.');
+  }
+  if (productionLike && validHttpsOrigins.length === 0) {
+    addIssue(issues, 'warning', 'ALLOWED_ORIGINS', 'ALLOWED_ORIGINS does not include any valid https:// origin — custom web domain requests will be blocked by CORS.');
   }
 
   const summary = {

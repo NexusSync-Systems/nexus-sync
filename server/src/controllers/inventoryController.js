@@ -1,23 +1,24 @@
 const prisma = require('../services/db');
+const { hasPermission, isAppOwnerRole, isManagerRole } = require('../utils/authz');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-const getAgencyScope = (req, res) => {
-  const { role, agencyId } = req.user || {};
-  if (role?.isAppOwner) return { ok: true, isOwner: true, agencyId: agencyId || null, where: {} };
-  if (!agencyId) {
-    res.status(403).json({ message: 'Agency scope required' });
-    return { ok: false };
-  }
-  return { ok: true, isOwner: false, agencyId, where: { agencyId } };
+const canManageInventory = (role) =>
+  hasPermission(role, 'inventory', { fallback: isManagerRole(role) });
+
+const agencyGuard = (req) => {
+  const { role, agencyId } = req.user;
+  return isAppOwnerRole(role) ? {} : { agencyId };
 };
 
 // ── Locations ─────────────────────────────────────────────────────────────────
 exports.getLocations = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
+    if (!isAppOwnerRole(req.user?.role) && !req.user?.agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
+    const where = agencyGuard(req);
     const locs = await prisma.inventoryLocation.findMany({
-      where: scope.where,
+      where,
       include: { _count: { select: { items: true } } },
       orderBy: { createdAt: 'asc' }
     });
@@ -30,11 +31,15 @@ exports.getLocations = async (req, res) => {
 
 exports.createLocation = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
+    if (!canManageInventory(req.user?.role)) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'inventory' });
+    }
     const { name } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: 'Name required' });
-    const agencyId = scope.agencyId;
+    const agencyId = req.user.agencyId || null;
+    if (!isAppOwnerRole(req.user?.role) && !agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
     const loc = await prisma.inventoryLocation.create({ data: { name: name.trim(), agencyId } });
     res.status(201).json(loc);
   } catch (e) {
@@ -45,14 +50,15 @@ exports.createLocation = async (req, res) => {
 
 exports.deleteLocation = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
-    const { id } = req.params;
-    const existing = await prisma.inventoryLocation.findUnique({ where: { id } });
-    if (!existing || (!scope.isOwner && existing.agencyId !== scope.agencyId)) {
-      return res.status(404).json({ message: 'Location not found' });
+    if (!canManageInventory(req.user?.role)) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'inventory' });
     }
-    await prisma.inventoryLocation.delete({ where: { id } });
+    if (!isAppOwnerRole(req.user?.role) && !req.user?.agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
+    const { id } = req.params;
+    const where = { id, ...agencyGuard(req) };
+    await prisma.inventoryLocation.delete({ where });
     res.json({ ok: true });
   } catch (e) {
     console.error('[Inventory] deleteLocation:', e);
@@ -63,12 +69,13 @@ exports.deleteLocation = async (req, res) => {
 // ── Items ─────────────────────────────────────────────────────────────────────
 exports.getItems = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
+    if (!isAppOwnerRole(req.user?.role) && !req.user?.agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
     const { locationId } = req.query;
-    const normalizedLocationId = typeof locationId === 'string' && locationId.trim() ? locationId.trim() : null;
+    const agencyFilter = agencyGuard(req);
     const items = await prisma.inventoryItem.findMany({
-      where: { ...scope.where, ...(normalizedLocationId ? { locationId: normalizedLocationId } : {}) },
+      where: { ...agencyFilter, ...(locationId ? { locationId } : {}) },
       include: { location: { select: { id: true, name: true } } },
       orderBy: { name: 'asc' }
     });
@@ -81,15 +88,15 @@ exports.getItems = async (req, res) => {
 
 exports.createItem = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
+    if (!canManageInventory(req.user?.role)) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'inventory' });
+    }
     const { name, quantity = 0, threshold = 10, locationId } = req.body;
     if (!name?.trim() || !locationId) return res.status(400).json({ message: 'name + locationId required' });
-    const location = await prisma.inventoryLocation.findUnique({ where: { id: locationId } });
-    if (!location || (!scope.isOwner && location.agencyId !== scope.agencyId)) {
-      return res.status(404).json({ message: 'Location not found' });
+    const agencyId = req.user.agencyId || null;
+    if (!isAppOwnerRole(req.user?.role) && !agencyId) {
+      return res.status(403).json({ message: 'No agency' });
     }
-    const agencyId = scope.isOwner ? (location.agencyId || scope.agencyId) : scope.agencyId;
     const item = await prisma.inventoryItem.create({
       data: { name: name.trim(), quantity: Number(quantity), threshold: Number(threshold), locationId, agencyId },
       include: { location: { select: { id: true, name: true } } }
@@ -103,25 +110,17 @@ exports.createItem = async (req, res) => {
 
 exports.updateItem = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
+    if (!canManageInventory(req.user?.role)) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'inventory' });
+    }
+    if (!isAppOwnerRole(req.user?.role) && !req.user?.agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
     const { id } = req.params;
     const { name, quantity, threshold, locationId } = req.body;
-    const existing = await prisma.inventoryItem.findUnique({ where: { id } });
-    if (!existing || (!scope.isOwner && existing.agencyId !== scope.agencyId)) {
-      return res.status(404).json({ message: 'Item not found' });
-    }
-    if (locationId !== undefined) {
-      const targetLocation = await prisma.inventoryLocation.findUnique({ where: { id: locationId } });
-      const targetAgencyMismatch = existing.agencyId
-        ? targetLocation?.agencyId !== existing.agencyId
-        : targetLocation?.agencyId !== null;
-      if (!targetLocation || (!scope.isOwner && targetLocation.agencyId !== scope.agencyId) || targetAgencyMismatch) {
-        return res.status(404).json({ message: 'Location not found' });
-      }
-    }
+    const agencyFilter = agencyGuard(req);
     const item = await prisma.inventoryItem.update({
-      where: { id },
+      where: { id, ...agencyFilter },
       data: {
         ...(name !== undefined && { name: name.trim() }),
         ...(quantity !== undefined && { quantity: Number(quantity) }),
@@ -139,14 +138,15 @@ exports.updateItem = async (req, res) => {
 
 exports.deleteItem = async (req, res) => {
   try {
-    const scope = getAgencyScope(req, res);
-    if (!scope.ok) return;
-    const { id } = req.params;
-    const existing = await prisma.inventoryItem.findUnique({ where: { id } });
-    if (!existing || (!scope.isOwner && existing.agencyId !== scope.agencyId)) {
-      return res.status(404).json({ message: 'Item not found' });
+    if (!canManageInventory(req.user?.role)) {
+      return res.status(403).json({ message: 'Insufficient permissions', permission: 'inventory' });
     }
-    await prisma.inventoryItem.delete({ where: { id } });
+    if (!isAppOwnerRole(req.user?.role) && !req.user?.agencyId) {
+      return res.status(403).json({ message: 'No agency' });
+    }
+    const { id } = req.params;
+    const agencyFilter = agencyGuard(req);
+    await prisma.inventoryItem.delete({ where: { id, ...agencyFilter } });
     res.json({ ok: true });
   } catch (e) {
     console.error('[Inventory] deleteItem:', e);

@@ -1,6 +1,44 @@
-const { isManagerRole, parsePermissions } = require('../utils/authz');
+const { isAppOwnerRole, isManagerRole } = require('../utils/authz');
 const prisma = require('../services/db');
 const logger = require('../services/logger');
+
+const FORBIDDEN_PERMISSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const OWNER_ONLY_PERMISSION_KEYS = new Set([
+    'merged_with_admin',
+    'all',
+    'infrastructure',
+    'agencies',
+    'global_features',
+    'maintenance',
+    'isAppOwner'
+]);
+
+function normalizePermissionPayload(rawPermissions) {
+    let parsed = rawPermissions;
+    if (typeof parsed === 'string') {
+        try {
+            parsed = JSON.parse(parsed);
+        } catch {
+            return { error: 'Permissions must be a valid JSON object' };
+        }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { error: 'Permissions must be an object map of boolean flags' };
+    }
+
+    const sanitized = {};
+    for (const [key, value] of Object.entries(parsed)) {
+        if (!key || FORBIDDEN_PERMISSION_KEYS.has(key)) {
+            return { error: `Forbidden permission key: ${key}` };
+        }
+        if (typeof value !== 'boolean') {
+            return { error: `Permission "${key}" must be a boolean` };
+        }
+        sanitized[key] = value;
+    }
+
+    return { permissions: sanitized };
+}
 // logAction se requiruje lazy uvnitř handlerů — auditController ↔ roleController
 // mají cyklus a top-level destrukturující require by zachytil undefined:
 // auditController se načítá první (přes authController) a v okamžiku, kdy odsud
@@ -27,7 +65,9 @@ exports.isEffectiveAdmin = async (userRole, userAgencyId) => {
                 where: { name: 'Manager', agencyId: userAgencyId }
             });
             if (!role) return false;
-            const perms = parsePermissions(role.permissions);
+            const perms = typeof role.permissions === 'string'
+                ? JSON.parse(role.permissions)
+                : (role.permissions || {});
             return perms.merged_with_admin === true;
         } catch { return false; }
     }
@@ -68,7 +108,19 @@ exports.getRoles = async (req, res) => {
         });
 
         // Parse permissions
-        const parsedRoles = roles.map(r => ({ ...r, permissions: parsePermissions(r.permissions) }));
+        const parsedRoles = roles.map(r => {
+            let perms = {};
+            try {
+                if (typeof r.permissions === 'string') {
+                    perms = JSON.parse(r.permissions);
+                } else if (r.permissions && typeof r.permissions === 'object') {
+                    perms = r.permissions;
+                }
+            } catch (_e) {
+                perms = {};
+            }
+            return { ...r, permissions: perms };
+        });
 
         res.json(parsedRoles);
     } catch (error) {
@@ -87,32 +139,9 @@ exports.updateRolePermissions = async (req, res) => {
             return res.status(403).json({ message: 'Not authorized to modify roles' });
         }
 
-        if (!userRole?.isAppOwner && !req.user.agencyId) {
-            return res.status(403).json({ message: 'No agency' });
-        }
-
-        // Fail-closed validation of permissions payload (plain object, boolean values only)
-        let parsedPermissions = permissions;
-        if (typeof parsedPermissions === 'string') {
-            try {
-                parsedPermissions = JSON.parse(parsedPermissions);
-            } catch {
-                return res.status(400).json({ message: 'Invalid permissions JSON' });
-            }
-        }
-        if (!parsedPermissions || typeof parsedPermissions !== 'object' || Array.isArray(parsedPermissions)) {
-            return res.status(400).json({ message: 'Permissions must be a JSON object' });
-        }
-        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
-        const sanitizedPermissions = {};
-        for (const [key, value] of Object.entries(parsedPermissions)) {
-            if (!key.trim() || forbiddenKeys.has(key)) {
-                return res.status(400).json({ message: 'Invalid permission key' });
-            }
-            if (typeof value !== 'boolean') {
-                return res.status(400).json({ message: `Permission "${key}" must be a boolean` });
-            }
-            sanitizedPermissions[key] = value;
+        const { permissions: normalizedPerms, error: permError } = normalizePermissionPayload(permissions);
+        if (permError) {
+            return res.status(400).json({ message: permError });
         }
 
         const existingRole = await prisma.role.findUnique({ where: { id } });
@@ -120,23 +149,24 @@ exports.updateRolePermissions = async (req, res) => {
             return res.status(404).json({ message: 'Role not found' });
         }
 
-        if (!userRole?.isAppOwner) {
+        if (!isAppOwnerRole(userRole)) {
             // Agency managers can only modify roles belonging to their agency, and never global templates
             if (!existingRole.agencyId || existingRole.agencyId !== req.user.agencyId) {
                 return res.status(403).json({ message: 'Can only modify roles for your own agency' });
             }
-            // Prevent privilege escalation: only the app owner may grant admin-merge
-            // (promotes a role to effective Agency Admin). Mirrors the App-Owner-only
-            // toggleAdminMerge endpoint.
-            if (Object.prototype.hasOwnProperty.call(sanitizedPermissions, 'merged_with_admin') && sanitizedPermissions.merged_with_admin) {
-                return res.status(403).json({ message: 'Only the app owner can grant admin-merged permissions' });
+            // Prevent privilege escalation: only the app owner may grant owner-level or admin-merged flags
+            const escalatedKey = Object.entries(normalizedPerms)
+                .find(([key, val]) => val === true && OWNER_ONLY_PERMISSION_KEYS.has(key));
+            if (escalatedKey) {
+                return res.status(403).json({
+                    message: escalatedKey[0] === 'merged_with_admin'
+                        ? 'Only the app owner can grant admin-merged permissions'
+                        : `Only the app owner can grant "${escalatedKey[0]}" permission`
+                });
             }
-        } else if (!existingRole.agencyId && sanitizedPermissions.merged_with_admin === true) {
-            // Prevent accidental mass privilege escalation across all agencies via template cascade
-            return res.status(400).json({ message: 'Cannot grant merged_with_admin on global role templates' });
         }
 
-        const serializedPerms = JSON.stringify(sanitizedPermissions);
+        const serializedPerms = JSON.stringify(normalizedPerms);
 
         const role = await prisma.role.update({
             where: { id },
@@ -155,7 +185,7 @@ exports.updateRolePermissions = async (req, res) => {
         logger.info(`Role ${id} permissions updated by ${req.user.userId}`);
         const { logAction } = require('./auditController');
         res.locals.auditLogged = true;
-        logAction(existingRole.agencyId ?? req.user.agencyId, req.user.userId || req.user.id, 'ROLE_UPDATED', `Role "${existingRole.name}" permissions changed`);
+        logAction(req.user.agencyId, req.user.userId || req.user.id, 'ROLE_UPDATED', `Role "${existingRole.name}" permissions changed`);
         res.json(role);
     } catch (error) {
         logger.error('Error updating role permissions:', error);
@@ -169,7 +199,7 @@ exports.purchaseAddon = async (req, res) => {
         const { role: userRole } = req.user;
 
         // In a real app, verify payment here
-        if (!userRole?.isAppOwner) return res.status(403).json({ message: 'Mock purchase only for admins' });
+        if (!userRole.isAppOwner) return res.status(403).json({ message: 'Mock purchase only for admins' });
 
         const agency = await prisma.agency.findUnique({ where: { id: agencyId } });
         if (!agency) return res.status(404).json({ message: 'Agency not found' });
@@ -217,7 +247,12 @@ exports.toggleAdminMerge = async (req, res) => {
             return res.status(400).json({ message: 'Cannot merge global role templates' });
         }
 
-        let perms = parsePermissions(existing.permissions);
+        let perms = {};
+        try {
+            perms = typeof existing.permissions === 'string'
+                ? JSON.parse(existing.permissions)
+                : (existing.permissions || {});
+        } catch { perms = {}; }
 
         const wasMerged = perms.merged_with_admin === true;
         const newMerged = !wasMerged;
