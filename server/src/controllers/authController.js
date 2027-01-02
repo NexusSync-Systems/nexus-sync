@@ -524,7 +524,11 @@ exports.resetPasswordConfirm = async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, 12);
     await prisma.user.update({
       where: { id: decoded.userId },
-      data: { password: hashedPassword },
+      data: {
+        password: hashedPassword,
+        // Zneplatní i dlouhodobé relay tokeny (ověřují user.tokenVersion).
+        tokenVersion: { increment: 1 }
+      },
     });
 
     // Po resetu hesla zneplatni všechny existující session — jinak by případný
