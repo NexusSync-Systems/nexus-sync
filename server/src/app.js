@@ -7,6 +7,7 @@ const logger = require('./services/logger');
 const { sendAlert } = require('./services/alertService');
 const billingController = require('./controllers/billingController');
 const auditMiddleware = require('./middleware/auditMiddleware');
+const { httpsEnforcementMiddleware } = require('./middleware/httpsEnforcement');
 
 // ── Startup: enforce required secrets ────────────────────────────────────────
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
@@ -61,6 +62,9 @@ const publicApiRoutes = require('./routes/api/v1/publicApiRoutes');
 const app = express();
 
 app.set('trust proxy', 1);
+
+// Enforce HTTPS in production (426 for plain HTTP API calls, 301 redirect for GET static paths)
+app.use(httpsEnforcementMiddleware);
 
 // Access & audit logging for all requests (including webhook, downloads and auth errors).
 // Never reads req.body before express.raw() on /api/billing/webhook.
