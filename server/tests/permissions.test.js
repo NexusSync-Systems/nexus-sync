@@ -22,7 +22,7 @@ function makeToken(role, overrides = {}) {
   );
 }
 
-afterEach(() => jest.clearAllMocks());
+afterEach(() => jest.resetAllMocks());
 
 describe('authz permission helpers', () => {
   it('parses JSON string and object permissions safely', () => {
@@ -77,7 +77,7 @@ describe('Endpoint permission validation', () => {
 
   it('denies Manager when DB role explicitly sets analytics=false', async () => {
     const token = makeToken({ name: 'Manager', isManager: true, isAppOwner: false });
-    prismaMock.user.findUnique.mockResolvedValue({
+    prismaMock.user.findUnique.mockResolvedValueOnce({
       tokenVersion: 0,
       role: { name: 'Manager', isManager: true, isAppOwner: false, permissions: JSON.stringify({ analytics: false }) },
     });
