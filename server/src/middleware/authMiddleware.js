@@ -31,7 +31,7 @@ module.exports = async (req, res, next) => {
       where: { id: decoded.userId },
       select: {
         tokenVersion: true,
-        role: { select: { name: true, isManager: true, isAppOwner: true } }
+        role: { select: { name: true, isManager: true, isAppOwner: true, permissions: true } }
       }
     });
 

@@ -242,7 +242,7 @@ Frontend ✅:
 Backend ❌ (musíte implementovat):
 - [ ] Verify JWT token
 - [ ] Enforce agency isolation in SQL/queries
-- [ ] Validate permissions
+- [x] Validate permissions
 - [ ] Log all operations
 - [ ] Rate limiting
 - [x] CORS configuration *(implementováno v `server/src/utils/corsOrigins.js`, `server/src/app.js`, `server/src/services/socket.js` a `BACKEND_EXAMPLE.js`)*
